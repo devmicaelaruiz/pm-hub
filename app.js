@@ -4,7 +4,7 @@
    Web estática (GitHub Pages) + proxy Cloudflare Worker (Zendesk, Slack, IA)
    ===================================================================== */
 
-const VERSION = 'v4.1 · PM Assistant privado, decisiones manuales y flujo PM → Tecnología';
+const VERSION = 'v4.2 · navegación plegable, proyectos sincronizados y alcance de IA por proyecto';
 
 /* ---------- utilidades ---------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -569,6 +569,7 @@ async function syncSlack() {
     const linked = Object.values(S.tickets).filter(t => t.slackId);
     UI.slackErr = ch.channels.length ? '' : 'Slack respondió, pero no hay canales cuyo nombre empiece con pry-, evo- o dt- (o tu usuario no está en ellos).';
     await pool(linked, 2, refreshSlack);
+    C.lastSlackSync = Date.now();
     setSync('', '');
   } catch (e) { UI.slackErr = e.message; setSync('', 'Slack: ' + e.message); }
   finally { busy.sl = false; save(); softRender(); }
@@ -1023,6 +1024,23 @@ function genPass(n = 20) {
 /* =====================================================================
    VISTAS
    ===================================================================== */
+const RAIL_KEY = 'pm_hub_rail_collapsed_v1';
+const PORTFOLIO_KEY = 'pm_hub_portfolio_v1';
+const PORTFOLIO = (() => {
+  const p = loadJSON(PORTFOLIO_KEY, {});
+  return {
+    q: '',
+    selected: [],
+    viewMode: 'all',
+    aiMode: 'selected',
+    ...p,
+    selected: Array.isArray(p.selected) ? p.selected : [],
+  };
+})();
+function savePortfolio() {
+  try { localStorage.setItem(PORTFOLIO_KEY, JSON.stringify(PORTFOLIO)); }
+  catch (e) { console.warn('No se pudo guardar la vista de proyectos', e); }
+}
 const UI = {
   route: { v: 'dash', id: 'all' }, tabs: [], tab: {}, tpl: {}, extra: {}, busy: {}, sync: '', err: '', bell: false,
   fAll: { types: [], q: '', status: '', client: '', owner: '', slack: '', attention: false },
@@ -1031,6 +1049,7 @@ const UI = {
   loginMsg: '', loginForm: { url: '', user: '' },
   daily: { scope: 'all' }, pend: { owner: '', type: '', overdue: false }, tplEdit: null, forceMeta: false,
   ticketAcl: {}, clientMeetings: { client: '' },
+  railCollapsed: !!loadJSON(RAIL_KEY, false),
 };
 
 function go(v, id) {
@@ -1076,6 +1095,7 @@ function railHTML() {
   const nav = [
     { v: 'dash', icon: 'layout', label: 'Dashboards', group: 'GESTIÓN' },
     { v: 'status', icon: 'chart', label: 'Status por cliente', group: 'GESTIÓN' },
+    { v: 'portfolio', icon: 'refresh', label: 'Proyectos y sincronización', group: 'GESTIÓN' },
     { v: 'tickets', icon: 'file', label: 'Tickets', group: 'SEGUIMIENTO' },
     { v: 'intake', icon: 'spark', label: 'Evaluación de requerimientos', group: 'DIRECCIÓN' },
     { v: 'meetings', icon: 'mic', label: 'Reuniones de clientes', group: 'COLABORACIÓN' },
@@ -1094,8 +1114,8 @@ function railHTML() {
     return `${heading}<button class="nav-link ${r === x.v ? 'on' : ''}" data-act="nav" data-v="${x.v}" title="${x.label}">${ic(x.icon, 18)}<span>${x.label}</span></button>`;
   }).join('');
   const settings = canViewModule('settings') ? `<button class="nav-link compact ${r === 'settings' ? 'on' : ''}" data-act="nav" data-v="settings" title="Ajustes">${ic('settings', 18)}<span>Ajustes</span></button>` : '';
-  return `<nav class="rail">
-    <div class="brand-row"><div class="logo">PM</div><div class="brand-copy"><b>PM Hub</b><small>Project workspace</small></div></div>
+  return `<nav class="rail ${UI.railCollapsed ? 'collapsed' : ''}">
+    <div class="brand-row"><div class="logo">PM</div><div class="brand-copy"><b>PM Hub</b><small>Project workspace</small></div><button class="rail-toggle" data-act="toggleRail" title="${UI.railCollapsed ? 'Expandir menú' : 'Ocultar menú'}" aria-label="${UI.railCollapsed ? 'Expandir menú' : 'Ocultar menú'}">${ic('chev', 15)}</button></div>
     <div class="nav-scroll">${links}</div>
     <div class="rail-bottom">
       <button class="profile-link" data-act="nav" data-v="${canViewModule('settings') ? 'settings' : (nav[0] ? nav[0].v : 'dash')}" title="${esc(prettyUser(meName()))} · ${esc(roleName())}">
@@ -1136,6 +1156,114 @@ function viewHTML() {
   const rs = restricted() ? `<div class="ro-banner info">Acceso limitado a: <b>${esc(myClients().join(', '))}</b>. Solo ves los datos de tus clientes asignados y los tickets donde estás involucrado por Slack o asignación manual.</div>` : '';
   return ro + noAi + rs + viewBody();
 }
+function portfolioProjects() {
+  const grouped = new Map();
+  const list = filterTickets({}).filter(t => String(t.client || '').trim());
+  for (const t of list) {
+    const name = String(t.client || '').trim();
+    const key = cmp(name);
+    if (!grouped.has(key)) grouped.set(key, { name, tickets: [], lastZendesk: 0, lastSlack: 0, lastActivity: 0 });
+    const p = grouped.get(key);
+    p.tickets.push(t);
+    const zd = new Date(t.updatedAt || t.createdAt || 0).getTime() || 0;
+    const sl = (parseFloat(t.lastSlackTs || '0') || 0) * 1000;
+    p.lastZendesk = Math.max(p.lastZendesk, zd);
+    p.lastSlack = Math.max(p.lastSlack, sl);
+    p.lastActivity = Math.max(p.lastActivity, zd, sl);
+  }
+  return [...grouped.values()].map(p => {
+    p.tickets.sort((a, b) => (new Date(b.updatedAt || b.createdAt || 0).getTime() || 0) - (new Date(a.updatedAt || a.createdAt || 0).getTime() || 0));
+    p.open = p.tickets.filter(zdOpen).length;
+    p.closed = p.tickets.length - p.open;
+    p.slackLinked = p.tickets.filter(t => !!t.slackId).length;
+    p.pendingAI = p.tickets.filter(t => !t.zdClosed && needsAI(t)).length;
+    p.recent = p.tickets.slice(0, 3);
+    return p;
+  }).sort((a, b) => a.name.localeCompare(b.name, 'es'));
+}
+function portfolioIsSelected(project) {
+  return PORTFOLIO.selected.some(x => cmp(x) === cmp(project.name));
+}
+function portfolioAIProjects(projects = portfolioProjects()) {
+  if (PORTFOLIO.aiMode === 'off') return [];
+  if (PORTFOLIO.aiMode === 'all') return projects;
+  return projects.filter(portfolioIsSelected);
+}
+function portfolioScopeLabel(projects) {
+  if (PORTFOLIO.aiMode === 'all') return 'Todos los proyectos sincronizados';
+  if (PORTFOLIO.aiMode === 'off') return 'IA desactivada en esta vista';
+  return `Proyectos seleccionados (${projects.length})`;
+}
+function portfolioView() {
+  const all = portfolioProjects();
+  const q = norm(PORTFOLIO.q || '');
+  const selectedCount = all.filter(portfolioIsSelected).length;
+  let visible = all.filter(p => !q || norm(p.name).includes(q));
+  if (PORTFOLIO.viewMode === 'selected') visible = visible.filter(portfolioIsSelected);
+  const aiProjects = portfolioAIProjects(all);
+  const aiTickets = aiProjects.flatMap(p => p.tickets);
+  const allTickets = filterTickets({});
+  const unassigned = allTickets.filter(t => !String(t.client || '').trim()).length;
+  const open = allTickets.filter(zdOpen).length;
+  const slackLinked = allTickets.filter(t => !!t.slackId).length;
+  const pending = allTickets.filter(t => !t.zdClosed && needsAI(t)).length;
+  const aiEnabled = isAdmin() && PORTFOLIO.aiMode !== 'off' && aiProjects.length > 0;
+  const zSync = S.lastSync ? `hace ${esc(ago(S.lastSync))}` : 'Aún no sincronizado';
+  const sSync = C.lastSlackSync ? `hace ${esc(ago(C.lastSlackSync))}` : 'Aún no sincronizado';
+  const cards = visible.map(p => {
+    const chosen = portfolioIsSelected(p);
+    const lastZD = p.lastZendesk ? ago(p.lastZendesk) : 'sin actividad';
+    const lastSL = p.lastSlack ? ago(p.lastSlack) : 'sin mensajes registrados';
+    return `<article class="portfolio-project card">
+      <div class="portfolio-project-top">
+        <label class="portfolio-project-select"><input type="checkbox" data-ch="portfolioToggleProject" data-client="${esc(p.name)}" ${chosen ? 'checked' : ''}><span><b>${esc(p.name)}</b><small>${p.tickets.length} ticket(s) sincronizado(s)</small></span></label>
+        <span class="pill ${p.pendingAI ? 'p-cliente' : 'p-green'}">${p.pendingAI ? `${p.pendingAI} por analizar` : 'Al día'}</span>
+      </div>
+      <div class="portfolio-metrics">
+        <div><b>${p.open}</b><small>Abiertos</small></div>
+        <div><b>${p.closed}</b><small>Cerrados</small></div>
+        <div><b>${p.slackLinked}</b><small>Con Slack</small></div>
+        <div><b>${p.pendingAI}</b><small>Novedades IA</small></div>
+      </div>
+      <div class="portfolio-sync-details"><span><b>Zendesk:</b> ${esc(lastZD)}</span><span><b>Slack:</b> ${esc(lastSL)}</span></div>
+      <div class="portfolio-recent"><b>Últimos tickets</b>${p.recent.map(t => `<button class="portfolio-ticket" data-act="openTicket" data-id="${esc(t.id)}"><span>#${esc(t.id)}</span> ${esc(trunc(t.subject, 64))}</button>`).join('')}</div>
+      <div class="row sp"><span class="muted sm">Última actividad: ${p.lastActivity ? esc(ago(p.lastActivity)) : 'sin actividad'}</span><button class="btn sm" data-act="portfolioOpenProject" data-client="${esc(p.name)}">Ver tickets</button></div>
+    </article>`;
+  }).join('');
+  return `<div class="page wide-page portfolio-page">
+    <div class="section-head"><div><h1>Proyectos y sincronización</h1><p class="lead">Vista consolidada de los proyectos identificados por cliente en Zendesk. Revisa la actividad, los canales de Slack y decide qué proyectos quieres consultar o analizar.</p></div><button class="btn" data-act="refresh">${ic('refresh', 14)} Actualizar sincronización</button></div>
+    <div class="portfolio-syncbar card">
+      <div><span class="portfolio-sync-label">Zendesk</span><b>${zSync}</b></div>
+      <div><span class="portfolio-sync-label">Slack</span><b>${sSync}</b></div>
+      <div><span class="portfolio-sync-label">Última sincronización general</span><b>${S.lastSync ? esc(fmtTS(S.lastSync)) : 'Pendiente'}</b></div>
+      <span class="pill ${C.health && C.health.zendesk ? 'p-green' : 'p-grey'}">${C.health && C.health.zendesk ? 'Zendesk conectado' : 'Zendesk por verificar'}</span>
+      <span class="pill ${C.health && C.health.slack ? 'p-green' : 'p-grey'}">${C.health && C.health.slack ? 'Slack conectado' : 'Slack por verificar'}</span>
+    </div>
+    <div class="portfolio-kpis">
+      <div class="portfolio-kpi card"><b>${all.length}</b><span>Proyectos / clientes</span></div>
+      <div class="portfolio-kpi card"><b>${allTickets.length}</b><span>Tickets sincronizados</span></div>
+      <div class="portfolio-kpi card"><b>${open}</b><span>Tickets abiertos</span></div>
+      <div class="portfolio-kpi card"><b>${slackLinked}</b><span>Tickets vinculados a Slack</span></div>
+      <div class="portfolio-kpi card"><b>${pending}</b><span>Con novedades para IA</span></div>
+    </div>
+    <section class="portfolio-controls card">
+      <div class="row sp wrap"><div><h2>Selecciona los proyectos</h2><p class="muted sm">Marca uno, varios o todos. La selección se guarda en este navegador.</p></div><div class="row wrap"><button class="btn sm" data-act="portfolioSelectAll">Seleccionar todos</button><button class="btn sm" data-act="portfolioClearSelection">Limpiar selección</button></div></div>
+      <div class="portfolio-filter-row"><input type="text" data-ch="portfolioSearch" value="${esc(PORTFOLIO.q || '')}" placeholder="Buscar proyecto o cliente…"><select data-ch="portfolioViewMode"><option value="all" ${PORTFOLIO.viewMode === 'all' ? 'selected' : ''}>Mostrar todos</option><option value="selected" ${PORTFOLIO.viewMode === 'selected' ? 'selected' : ''}>Mostrar solo seleccionados (${selectedCount})</option></select><span class="muted sm">${selectedCount} seleccionado(s) de ${all.length}</span></div>
+    </section>
+    ${isAdmin() ? `<section class="portfolio-ai card">
+      <div class="row sp wrap"><div><h2>${ic('spark', 17)} Alcance de la asistencia de IA</h2><p class="muted sm">Elige en qué proyectos podrá trabajar la IA cuando tú inicies un análisis. No se ejecuta nada en segundo plano.</p></div><span class="pill p-inference">Solo administrador</span></div>
+      <div class="portfolio-ai-options">
+        <label><input type="radio" name="portfolioAiMode" data-ch="portfolioAiMode" value="all" ${PORTFOLIO.aiMode === 'all' ? 'checked' : ''}><span><b>Todos los proyectos</b><small>La IA podrá analizar cualquier proyecto sincronizado.</small></span></label>
+        <label><input type="radio" name="portfolioAiMode" data-ch="portfolioAiMode" value="selected" ${PORTFOLIO.aiMode === 'selected' ? 'checked' : ''}><span><b>Solo los seleccionados</b><small>La IA se limitará a los proyectos que marques arriba.</small></span></label>
+        <label><input type="radio" name="portfolioAiMode" data-ch="portfolioAiMode" value="off" ${PORTFOLIO.aiMode === 'off' ? 'checked' : ''}><span><b>No usar IA en esta vista</b><small>No se prepararán análisis desde esta sección.</small></span></label>
+      </div>
+      <div class="row sp wrap portfolio-ai-footer"><span class="muted sm">Alcance actual: <b>${esc(portfolioScopeLabel(aiProjects))}</b> · ${aiTickets.filter(t => !t.zdClosed).length} ticket(s) abiertos incluidos.</span><button class="btn pri" data-act="portfolioAI" ${aiEnabled ? '' : 'disabled'}>${ic('spark', 14)} Preparar análisis con IA</button></div>
+    </section>` : `<div class="notice-manual-ai">La configuración y ejecución de análisis con IA son exclusivas del administrador principal. Puedes consultar y filtrar los proyectos a los que tienes acceso.</div>`}
+    <div class="row sp wrap" style="margin:18px 0 10px"><h2>Proyectos sincronizados</h2><span class="muted sm">${visible.length} mostrado(s) · ${unassigned} ticket(s) sin cliente identificado</span></div>
+    ${visible.length ? `<div class="portfolio-project-grid">${cards}</div>` : `<div class="empty card">${all.length ? 'No hay proyectos que coincidan con los filtros. Prueba con «Mostrar todos» o cambia la búsqueda.' : 'Todavía no hay proyectos sincronizados. Pulsa «Actualizar sincronización» para consultar Zendesk.'}</div>`}
+  </div>`;
+}
+
 function ticketsView() {
   const list = filterTickets(UI.fAll || {});
   const keys = ['tipo','num','asunto','cliente','estado','siguiente','vence','entrega','flags'];
@@ -1149,6 +1277,7 @@ function viewBody() {
   switch (UI.route.v) {
     case 'ticket': return S.tickets[UI.route.id] ? ticketView(S.tickets[UI.route.id]) : '<div class="empty">Ticket no encontrado</div>';
     case 'tickets': return ticketsView();
+    case 'portfolio': return portfolioView();
     case 'intake': return intakeView();
     case 'meetings': return clientMeetingsView();
     case 'status': return statusView();
@@ -1914,6 +2043,7 @@ const isOwner = () => { const s = session() || {}; return s.owner === true; };
 const isAdmin = () => isOwner();
 const moduleLabel = id => (PM_MODULES.find(x => x.id === id) || {}).label || id;
 function moduleForRoute(v = UI.route.v) {
+  if (v === 'portfolio') return 'status'; // Vista consolidada: reutiliza los permisos y el alcance de Status por cliente.
   return (v === 'ticket' || v === 'tickets') ? 'ticket' : (MODULE_IDS.includes(v) ? v : 'dash');
 }
 function routeForModule(id) { return id === 'ticket' ? 'tickets' : id; }
@@ -1958,9 +2088,9 @@ const restricted = () => !isAdmin();
 const clientOk = c => isAdmin() || (!!cmp(c) && myClients().some(a => cmp(a) === cmp(c)));
 const scopeTxt = c => c === '*' ? 'Todos los clientes' : (!Array.isArray(c) || !c.length ? 'Sin clientes asignados' : (c.length <= 2 ? c.join(', ') : `${c.length} clientes`));
 
-const VIEW_ACT = new Set(['dfClear','noop','doLogin','logout','nav','bell','alertGo','alertsRead','openTicket','closeTab','calNav','calType','calDay','calWho','calClear','selectDash','toggleFolder','dfType','ttab','closeModal','refresh','refreshOne','copyEl','dailyCopy','dailyCopyHTML','archCopy','archDl','stType','stCopy','stPrint','gz','viewLevel','viewEdit','pendF','tplSel','tplRegen','tplMail','testConn','askNotif','exportData','syncNow','briefClose','copyCred','owedF','owedCopy','owedCopyBy','reqExport','downloadMeetingAudio','clientMeetingsGo']);
-const VIEW_CH = new Set(['dfilter','calSel','calOpt','stSel','stChk','pendOver','dailyScope','viewLevel','viewCol','viewKpi','viewHide','tplPick','tplText','extra','owedSel','clientMeetingsSel']);
-const AI_ACT = new Set(['triageEval','transcribeSaved','aiMenu','aiRun','aiStop','analyze','techRead','repAI','owedAI','owedBatch','aiBatch','stAI','briefAI','dailyAI','tplPolish','summarize','finalAI','aiModels']);
+const VIEW_ACT = new Set(['dfClear','noop','doLogin','logout','nav','bell','alertGo','alertsRead','openTicket','closeTab','calNav','calType','calDay','calWho','calClear','selectDash','toggleFolder','dfType','ttab','closeTab','closeModal','refresh','refreshOne','copyEl','dailyCopy','dailyCopyHTML','archCopy','archDl','stType','stCopy','stPrint','gz','viewLevel','viewEdit','pendF','tplSel','tplRegen','tplMail','testConn','askNotif','exportData','syncNow','briefClose','copyCred','owedF','owedCopy','owedCopyBy','reqExport','downloadMeetingAudio','clientMeetingsGo','toggleRail','portfolioSelectAll','portfolioClearSelection','portfolioOpenProject']);
+const VIEW_CH = new Set(['dfilter','calSel','calOpt','stSel','stChk','pendOver','dailyScope','viewLevel','viewCol','viewKpi','viewHide','tplPick','tplText','extra','owedSel','clientMeetingsSel','portfolioToggleProject','portfolioSearch','portfolioViewMode','portfolioAiMode']);
+const AI_ACT = new Set(['triageEval','transcribeSaved','aiMenu','aiRun','aiStop','analyze','techRead','repAI','owedAI','owedBatch','aiBatch','stAI','briefAI','dailyAI','tplPolish','summarize','finalAI','aiModels','portfolioAI']);
 function roGuard(kind, name, el) {
   // El inicio de sesión debe poder ejecutarse antes de que exista una sesión o permisos de módulos.
   if (kind === 'act' && ['doLogin','logout','bell','alertsRead','closeModal','noop'].includes(name)) return true;
@@ -2483,6 +2613,7 @@ function currentScope() {
   if (v === 'status') return { label: 'Status del cliente', list: statusList().list };
   if (v === 'owed') return { label: 'Por subsanar (todos los abiertos)', list: Object.values(S.tickets).filter(t => !t.zdClosed) };
   if (v === 'daily') return { label: 'Update del día', list: dailyRows().map(r => r.t) };
+  if (v === 'portfolio') { const projects = portfolioAIProjects(); return { label: portfolioScopeLabel(projects), list: projects.flatMap(p => p.tickets) }; }
   const d = curDash(); return { label: d ? d.name : 'Todos los tickets', list: filterTickets(d ? d.filters : UI.fAll) };
 }
 function aiPlan() {
@@ -2860,6 +2991,7 @@ const ACT = {
   noop: () => { },
   aiMenu: () => {
     const sc = currentScope(), v = UI.route.v;
+    if (v === 'portfolio' && !sc.list.length) return toast(PORTFOLIO.aiMode === 'off' ? 'La IA está desactivada en esta vista.' : 'Selecciona uno o más proyectos para preparar el análisis.', 'err');
     UI.aiMenu = { label: sc.label, ids: sc.list.map(t => t.id), scope: 'novedades', acts: { analyze: v !== 'daily', tech: false, brief: false, owed: v === 'owed', daily: v === 'daily' } };
     openAiMenu();
   },
@@ -2991,6 +3123,33 @@ const CH = {
 
 /* ---------- acciones PM Hub v4 ---------- */
 Object.assign(ACT, {
+  toggleRail: () => {
+    UI.railCollapsed = !UI.railCollapsed;
+    try { localStorage.setItem(RAIL_KEY, JSON.stringify(UI.railCollapsed)); } catch {}
+    render();
+  },
+  portfolioSelectAll: () => {
+    PORTFOLIO.selected = portfolioProjects().map(p => p.name);
+    savePortfolio(); render();
+  },
+  portfolioClearSelection: () => {
+    PORTFOLIO.selected = [];
+    savePortfolio(); render();
+  },
+  portfolioOpenProject: d => {
+    const client = String(d.client || '').trim();
+    if (!client) return;
+    UI.fAll = { ...(UI.fAll || {}), client, q: '', types: [], status: '', owner: '', slack: '', attention: false };
+    go('tickets');
+  },
+  portfolioAI: () => {
+    if (!isAdmin()) return toast('Solo el administrador principal puede ejecutar análisis con IA.', 'err');
+    const projects = portfolioAIProjects();
+    const ids = [...new Set(projects.flatMap(p => p.tickets.map(t => String(t.id))))];
+    if (!ids.length) return toast(PORTFOLIO.aiMode === 'off' ? 'La IA está desactivada en esta vista.' : 'Selecciona al menos un proyecto o cambia el alcance de IA.', 'err');
+    UI.aiMenu = { label: portfolioScopeLabel(projects), ids, scope: 'novedades', acts: { analyze: true, tech: false, brief: true, owed: false, daily: false } };
+    openAiMenu();
+  },
   triageEval: d => evaluateRequirement(T_(d.id)),
   triageCopy: d => { const t=T_(d.id), x=t?.triage?.data; if(!x) return; const msg=x.message_to_team||x.slack_message||`Buenas tardes, recibí el requerimiento de ${t.client||'este cliente'} (#${t.id}). ${x.executive_summary||t.subject}\n\nRuta sugerida: ${ROUTE_LABEL[x.route?.decision]||x.route?.decision||'Por definir'}. Pendientes por confirmar: ${(x.quality?.missing||[]).join('; ')||'revisar con el equipo'}.`; copy(msg); },
   triageApply: d => { const t=T_(d.id), x=t?.triage?.data; if(!x) return; if(!confirm(`¿Confirmas clasificar el ticket #${t.id} como «${TRIAGE_LABEL[x.classification]||x.classification}»?`)) return; const map={proyecto_nuevo:'pry',evolutivo:'evo',deuda_tecnica:'dt'}; if(map[x.classification]) t.type=map[x.classification]; t.triage.appliedAt=Date.now(); t.triage.appliedBy=meName(); save(); render(); toast('Clasificación confirmada y registrada.'); },
@@ -3007,6 +3166,21 @@ Object.assign(CH, {
   reqField: el => { const t=T_(el.dataset.id); if(!t) return; t.requirement=t.requirement||defaultRequirement(t); t.requirement[el.dataset.k]=el.value; save(); },
   pmPlaybookDraft: el => { UI.pmPlaybookDraft = el.value; },
   clientMeetingsSel: el => { UI.clientMeetings.client=el.value; render(); },
+  portfolioToggleProject: el => {
+    const client = String(el.dataset.client || '').trim();
+    if (!client) return;
+    const i = PORTFOLIO.selected.findIndex(x => cmp(x) === cmp(client));
+    if (el.checked && i < 0) PORTFOLIO.selected.push(client);
+    if (!el.checked && i >= 0) PORTFOLIO.selected.splice(i, 1);
+    savePortfolio(); render();
+  },
+  portfolioSearch: el => { PORTFOLIO.q = String(el.value || ''); savePortfolio(); softRender(); },
+  portfolioViewMode: el => { PORTFOLIO.viewMode = el.value === 'selected' ? 'selected' : 'all'; savePortfolio(); render(); },
+  portfolioAiMode: el => {
+    if (!isAdmin()) return toast('Solo el administrador principal puede cambiar el alcance de IA.', 'err');
+    PORTFOLIO.aiMode = ['all','selected','off'].includes(el.value) ? el.value : 'selected';
+    savePortfolio(); render();
+  },
 });
 
 document.addEventListener('click', e => {
