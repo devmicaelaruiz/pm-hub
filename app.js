@@ -1962,7 +1962,8 @@ const VIEW_ACT = new Set(['dfClear','noop','doLogin','logout','nav','bell','aler
 const VIEW_CH = new Set(['dfilter','calSel','calOpt','stSel','stChk','pendOver','dailyScope','viewLevel','viewCol','viewKpi','viewHide','tplPick','tplText','extra','owedSel','clientMeetingsSel']);
 const AI_ACT = new Set(['triageEval','transcribeSaved','aiMenu','aiRun','aiStop','analyze','techRead','repAI','owedAI','owedBatch','aiBatch','stAI','briefAI','dailyAI','tplPolish','summarize','finalAI','aiModels']);
 function roGuard(kind, name, el) {
-  if (kind === 'act' && ['logout','bell','alertsRead','closeModal','noop'].includes(name)) return true;
+  // El inicio de sesión debe poder ejecutarse antes de que exista una sesión o permisos de módulos.
+  if (kind === 'act' && ['doLogin','logout','bell','alertsRead','closeModal','noop'].includes(name)) return true;
   if (kind === 'act' && name === 'nav') {
     const target = moduleForRoute(el && el.dataset.v), allowed = canViewModule(target);
     if (!allowed) toast(`No tienes acceso al módulo ${moduleLabel(target)}.`, 'err');
