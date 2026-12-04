@@ -697,3 +697,83 @@ table.tb tr.click:hover td{background:#f5f8fd}
   .status-manual-grid .status-manual-wide{grid-column:auto}
   .status-manual-actions{align-items:flex-start}
 }
+
+/* ===== PM Hub v4.4 · Status cliente, Slack, Gantt editable y auditoría ===== */
+.client-portal{max-width:1400px;margin:0 auto;padding:24px 26px 40px}
+.client-portal-head{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;padding:22px 24px;border:1px solid var(--line);border-radius:14px;background:linear-gradient(135deg,#f5f8fc,#fff)}
+.client-portal-kicker{font-size:10px;font-weight:800;letter-spacing:1.4px;color:#55718e}
+.client-portal-head h1{font-size:26px;margin:5px 0}
+.client-portal-head .lead{margin:0;color:var(--muted)}
+.client-portal-mark{display:flex;align-items:center;gap:8px;padding:10px 13px;border-radius:9px;background:#eaf1f8;color:#315578;white-space:nowrap}
+.client-portal-filter{display:flex;align-items:flex-end;justify-content:space-between;gap:14px;margin:18px 0}
+.client-portal-filter .req-field{min-width:min(100%,340px)}
+.client-status-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:15px}
+.client-status-card{padding:18px;border:1px solid var(--line);border-radius:12px;background:#fff;box-shadow:0 4px 16px rgba(30,45,65,.04);min-width:0}
+.client-status-card h2{font-size:17px;margin:12px 0 14px;overflow-wrap:anywhere}
+.client-status-section{padding:11px 0;border-top:1px solid #edf0f3}
+.client-status-section>b{font-size:11px;text-transform:uppercase;letter-spacing:.55px;color:#6d7e90}
+.client-status-section p{margin:5px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;color:#354454}
+.client-status-card footer{border-top:1px solid #edf0f3;padding-top:11px;margin-top:6px;font-size:10px;color:#8390a0}
+.client-portal-empty{margin-top:18px;padding:44px 20px;text-align:center;border:1px dashed var(--line);border-radius:12px;background:#fbfcfd}
+.client-portal-empty p{color:var(--muted);margin:6px 0 0}
+.client-publish-meta{display:flex;flex-direction:column;gap:3px;padding:12px;border:1px solid var(--line);border-radius:8px;background:#f8fafc;margin:12px 0}
+.client-publish-meta small{color:var(--muted)}
+.slack-unlinked-page{max-width:1500px;margin:0 auto;padding:22px 24px 40px}
+.slack-kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:16px 0}
+.slack-kpis .card{padding:14px 16px;display:flex;flex-direction:column;gap:3px}
+.slack-kpis b{font-size:23px;color:#263e59;font-variant-numeric:tabular-nums}
+.slack-kpis span{font-size:11px;color:var(--muted)}
+.slack-list-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:14px 0}
+.slack-list-toolbar input{width:min(100%,390px)}
+.slack-channel-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(245px,1fr));gap:12px}
+.slack-channel-card{padding:15px;border:1px solid var(--line);border-radius:10px;background:#fff;display:flex;flex-direction:column;gap:8px;min-width:0}
+.slack-channel-card h3{font-size:15px;overflow-wrap:anywhere}
+.slack-hash{width:30px;height:30px;display:grid;place-items:center;border-radius:8px;background:#eef2f7;color:#4a6584;font-size:20px;font-weight:800}
+.slack-detail{margin-top:18px;padding:18px}
+.slack-detail-grid{display:grid;grid-template-columns:minmax(230px,.8fr) minmax(300px,1.2fr);gap:20px;margin-top:16px}
+.slack-detail-grid h3{font-size:13px;margin-bottom:9px}
+.slack-members,.slack-messages{display:flex;flex-direction:column;gap:7px;max-height:470px;overflow:auto}
+.slack-member{display:flex;align-items:center;gap:8px;padding:8px;border:1px solid #edf0f3;border-radius:8px;min-width:0}
+.slack-member>span:nth-child(2){display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+.slack-member small{font-size:10px;color:var(--muted);overflow-wrap:anywhere}
+.slack-messages article{padding:10px;border:1px solid #edf0f3;border-radius:8px;background:#fbfcfd}
+.slack-messages article b{font-size:11px}
+.slack-messages article small{float:right;color:var(--muted);font-size:9px}
+.slack-messages article p{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 0;font-size:12px}
+.gantt-plan-table{min-width:1180px}
+.gantt-plan-table input,.gantt-plan-table select{width:100%;min-width:90px;padding:5px 6px;font-size:11px;border:1px solid #dce2e8;border-radius:5px;background:#fff}
+.gantt-plan-table .plan-title{min-width:210px}
+.gantt-plan-table .plan-owner{min-width:145px}
+.gantt-plan-table td{vertical-align:middle}
+.gantt-plan-table .pill{font-size:9px;white-space:nowrap}
+.audit-list{display:flex;flex-direction:column;gap:8px;margin-top:12px}
+.audit-list article{display:flex;align-items:flex-start;gap:10px;padding:10px 0;border-bottom:1px solid #edf0f3}
+.audit-list article>div:last-child{display:flex;flex-direction:column;gap:2px;min-width:0}
+.audit-list article span{font-size:10px;color:var(--muted)}
+.audit-list article p{margin:3px 0 0;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+.audit-avatar{width:30px;height:30px;flex:none;display:grid;place-items:center;border-radius:50%;background:#eaf0f6;color:#3f5d7a;font-size:10px;font-weight:800}
+.audit-mini{display:flex;flex-direction:column;gap:2px;padding:8px 0;border-bottom:1px solid #edf0f3}
+.audit-mini span,.audit-mini small{font-size:10px;color:var(--muted)}
+.acl-list{display:flex;flex-direction:column;gap:7px;margin:10px 0}
+.acl-user{display:flex;align-items:center;gap:9px;padding:9px;border:1px solid #edf0f3;border-radius:8px;min-width:0}
+.acl-user>span:nth-child(2){display:flex;flex-direction:column;gap:2px;flex:1;min-width:0}
+.acl-user small{font-size:10px;color:var(--muted);overflow-wrap:anywhere}
+.acl-user .pill{font-size:9px;white-space:nowrap}
+.acl-in{font-style:normal;color:var(--green);font-weight:700}
+.acl-out{font-style:normal;color:var(--muted)}
+@media(max-width:800px){
+  .client-portal,.slack-unlinked-page{padding:14px}
+  .client-portal-head{padding:16px;flex-direction:column}
+  .client-portal-head h1{font-size:22px}
+  .client-portal-mark{align-self:flex-start}
+  .slack-detail-grid{grid-template-columns:1fr}
+  .slack-kpis{gap:7px}
+  .slack-kpis .card{padding:10px}
+  .slack-kpis b{font-size:19px}
+}
+@media(max-width:520px){
+  .slack-list-toolbar,.client-portal-filter{align-items:stretch;flex-direction:column}
+  .slack-kpis{grid-template-columns:1fr 1fr}
+  .slack-kpis .card:last-child{grid-column:1/-1}
+  .client-status-grid{grid-template-columns:1fr}
+}
