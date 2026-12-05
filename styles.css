@@ -880,3 +880,60 @@ table.tb tr.click:hover td{background:#f5f8fd}
 .hour-entry-row>div{min-width:0}
 .hour-entry-row .muted{overflow-wrap:anywhere}
 @media(max-width:680px){.hour-entry-modal{min-width:0}.hour-entry-modal .create-user-grid{grid-template-columns:1fr 1fr}}
+
+
+/* PM Hub v4.8 · Slack workspace, filtros y persistencia de navegación */
+.slack-list-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.slack-list-toolbar input{flex:1 1 320px;min-width:220px}
+.slack-list-toolbar select{min-width:150px;max-width:220px}
+.slack-channel-workspace-v48{
+  display:grid;grid-template-columns:minmax(220px,.78fr) minmax(360px,1.65fr) minmax(210px,.72fr);
+  gap:14px;align-items:stretch;margin-top:14px;min-width:0
+}
+.slack-channel-workspace-v48>aside,
+.slack-channel-workspace-v48>.slack-channel-main{
+  min-width:0;background:#fff;border:1px solid var(--line);border-radius:13px;padding:16px;
+  box-shadow:0 4px 16px rgba(24,42,68,.035);animation:pmHubRiseIn .24s ease both
+}
+.slack-channel-symbol{width:42px;height:42px;border-radius:12px;background:#eef3fb;color:#42658f;display:grid;place-items:center;font-size:28px;font-weight:800;margin-bottom:10px}
+.slack-channel-sidebar h2,.slack-channel-main-head h2{font-size:17px;overflow-wrap:anywhere;margin:0 0 7px}
+.slack-channel-sidebar h3,.slack-channel-actions h3{font-size:13px;margin:18px 0 9px}
+.slack-channel-meta{display:flex;flex-direction:column;gap:5px;margin:12px 0;color:var(--muted);font-size:11px}
+.slack-channel-sidebar .slack-members{max-height:520px;overflow:auto}
+.slack-channel-sidebar .slack-member{align-items:flex-start;flex-wrap:wrap}
+.slack-channel-sidebar .slack-member .pill{font-size:9px}
+.slack-channel-main{display:flex;flex-direction:column;min-height:580px}
+.slack-channel-main-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding-bottom:13px;border-bottom:1px solid var(--line)}
+.slack-channel-main-head>div{min-width:0}
+.slack-workspace-tabs{display:flex;align-items:center;gap:18px;border-bottom:1px solid var(--line);padding:12px 2px 9px;margin-bottom:12px;color:var(--muted);font-size:12px}
+.slack-workspace-tabs span{display:inline-flex;align-items:center;gap:7px}
+.slack-workspace-tabs span.on{color:var(--blue);font-weight:700;border-bottom:2px solid var(--blue);padding-bottom:9px;margin-bottom:-11px}
+.slack-channel-main .slack-messages{max-height:640px;overflow:auto;padding:2px}
+.slack-channel-main .slack-messages article{padding:12px;background:#fbfcfe}
+.slack-channel-actions{display:flex;flex-direction:column;gap:10px}
+.slack-channel-actions p{line-height:1.55}
+.slack-channel-actions .block{width:100%;justify-content:center}
+.slack-channel-actions .notice-manual-ai{margin-top:8px;font-size:11px;line-height:1.5}
+.slack-channel-actions .btn{white-space:normal}
+.slack-search-page h1{display:flex;align-items:center;gap:9px}
+.slack-search-page h1 .ic{color:var(--blue)}
+.slack-unlinked-page h1{display:flex;align-items:center;gap:9px}
+.slack-unlinked-page h1 .ic{color:var(--blue)}
+.nav-scroll{overscroll-behavior:contain;scrollbar-gutter:stable}
+@media(max-width:1180px){
+  .slack-channel-workspace-v48{grid-template-columns:minmax(210px,.75fr) minmax(330px,1.25fr)}
+  .slack-channel-actions{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;align-items:center}
+  .slack-channel-actions h3,.slack-channel-actions p,.slack-channel-actions .notice-manual-ai{grid-column:1/-1}
+}
+@media(max-width:760px){
+  .slack-channel-workspace-v48{grid-template-columns:1fr}
+  .slack-channel-actions{grid-column:auto;display:flex}
+  .slack-channel-main{min-height:420px}
+  .slack-channel-main-head{flex-direction:column}
+  .slack-channel-sidebar .slack-members{max-height:320px}
+  .slack-list-toolbar{align-items:stretch;flex-direction:column}
+  .slack-list-toolbar input,.slack-list-toolbar select{width:100%;max-width:none}
+}
+@media(prefers-reduced-motion:reduce){
+  .slack-channel-workspace-v48>aside,.slack-channel-workspace-v48>.slack-channel-main{animation:none}
+}
