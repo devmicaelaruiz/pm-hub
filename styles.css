@@ -1016,3 +1016,44 @@ table.tb tr.click:hover td{background:#f5f8fd}
 @media(prefers-reduced-motion:reduce){
   .slack-ticket-messages article,.slack-ticket-member,.ai-restore{animation:none;transition:none}
 }
+
+
+/* PM Hub v5.0 · filtros globales, permisos granulares, selección de clientes y espacio Slack */
+.pm-global-filters{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin:10px 0 16px;padding:10px 12px;background:#fff;border:1px solid var(--line);border-radius:12px;box-shadow:0 2px 8px rgba(24,42,68,.035)}
+.pm-global-filter-title{display:inline-flex;align-items:center;gap:6px;font-weight:700;color:var(--ink);font-size:12px}
+.pm-filter-pop{position:relative}
+.pm-filter-pop>summary{list-style:none;cursor:pointer;border:1px solid var(--line);border-radius:8px;padding:7px 11px;background:#fff;color:var(--ink);font-size:12px;min-width:150px}
+.pm-filter-pop>summary::-webkit-details-marker{display:none}
+.pm-filter-pop[open]>summary{border-color:var(--blue);color:var(--blue)}
+.pm-filter-pop-body{position:absolute;z-index:50;top:calc(100% + 5px);left:0;min-width:220px;max-height:310px;overflow:auto;padding:10px;background:#fff;border:1px solid var(--line);border-radius:10px;box-shadow:0 12px 30px rgba(20,35,60,.15)}
+.pm-filter-options{display:grid;gap:5px;margin-top:8px}
+.pm-filter-search{width:100%;margin-bottom:5px}
+.global-filter-option{display:flex;align-items:center;gap:8px;padding:5px 4px;border-radius:6px;font-size:12px;cursor:pointer}
+.global-filter-option:hover{background:#f4f7fb}
+.global-filter-option[hidden]{display:none}
+.perm-group{border:1px solid var(--line);border-radius:10px;padding:10px;margin:10px 0;background:#fff}
+.perm-group>h4{margin:0 0 8px;color:var(--ink);font-size:12px;text-transform:uppercase;letter-spacing:.04em}
+.perm-group .perm-matrix{border-top:1px solid var(--line)}
+.client-picker{margin-top:12px;padding:12px;border:1px solid var(--line);border-radius:10px;background:#fbfcfe}
+.client-picker-search{width:100%;margin:8px 0}
+.client-picker-grid{max-height:220px;overflow:auto;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px 12px;padding:6px 2px}
+.client-picker-option{font-size:12px;min-width:0;align-items:flex-start}
+.client-picker-option[hidden]{display:none}
+.client-picker-selected{display:flex;gap:5px;flex-wrap:wrap;margin-top:8px;min-height:18px}
+.user-list-filters{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0}
+.user-list-filters input{min-width:240px;flex:1}
+.user-list-filters select{min-width:150px}
+.slack-workspace-section{display:grid;gap:12px;max-width:100%;padding:4px 2px}
+.slack-work-form{display:grid;gap:9px;padding:14px;border:1px solid var(--line);border-radius:10px;background:#fbfcfe;margin-top:12px}
+.slack-work-form h4{margin:0}
+.slack-work-item{border:1px solid var(--line);border-radius:9px;background:#fff;padding:12px 14px;margin:8px 0}
+.slack-work-item p{margin:7px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.slack-work-history{display:grid;gap:3px;padding:10px 12px;border-bottom:1px solid var(--line)}
+.slack-work-history span,.slack-work-history small{color:var(--muted);font-size:11px}
+.slack-space-meta{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.slack-space-client-list{display:grid;gap:5px;max-height:180px;overflow:auto;padding:8px;background:#fff;border:1px solid var(--line);border-radius:8px}
+.slack-space-client-list label{display:flex;gap:7px;align-items:center;font-size:11px}
+.slack-ticket-tabs{gap:2px}
+.slack-ticket-tabs button{font-size:12px;padding:10px 9px}
+@media(max-width:900px){.client-picker-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.pm-filter-pop-body{position:fixed;left:12px;right:12px;top:18%;max-height:60vh}}
+@media(max-width:560px){.client-picker-grid{grid-template-columns:1fr}.pm-global-filters{align-items:stretch}.pm-filter-pop{flex:1}.pm-filter-pop>summary{width:100%}.user-list-filters input{min-width:100%}}
