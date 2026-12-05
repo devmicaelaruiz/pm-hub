@@ -4,7 +4,7 @@
    Web estática (GitHub Pages) + proxy Cloudflare Worker (Zendesk, Slack, IA)
    ===================================================================== */
 
-const VERSION = 'v4.8 · Slack manual, Gantt por usuario y accesos ampliados';
+const VERSION = 'v4.9 · Tickets Slack, usuarios web y panel IA adaptable';
 const DEFAULT_WORKER_URL = String((window.PM_HUB_CONFIG && window.PM_HUB_CONFIG.workerUrl) || '').trim().replace(/\/+$/, '');
 
 /* ---------- utilidades ---------- */
@@ -1211,13 +1211,14 @@ const UI = {
   route: { v: 'dash', id: 'all' }, tabs: [], tab: {}, tpl: {}, extra: {}, busy: {}, sync: '', err: '', bell: false,
   fAll: { types: [], q: '', status: '', client: '', owner: '', slack: '', attention: false },
   cal: { y: new Date().getFullYear(), m: new Date().getMonth(), types: [], hitos: true, tareas: true, rem: false, area: '', who: '' },
-  st: { client: '', month: isoDay(new Date()).slice(0, 7), date: isoDay(new Date()), types: [], closed: false, edit: false }, slackView: { q: '', selected: '', detail: null, loading: false, tab: 'channels', privacy: 'all' }, slackSearch: { q: '' }, globalGanttSource: 'all', globalGanttClient: '*', clientStatusClient: '', gz: 1, nu: { user: '', pass: '' },
+  st: { client: '', month: isoDay(new Date()).slice(0, 7), date: isoDay(new Date()), types: [], closed: false, edit: false }, slackView: { q: '', selected: '', detail: null, loading: false, tab: 'channels', detailTab: 'activity', privacy: 'all' }, slackSearch: { q: '' }, globalGanttSource: 'all', globalGanttClient: '*', globalGanttScope: 'all', globalGanttTargetUser: '', clientStatusClient: '', gz: 1, nu: { user: '', pass: '' },
   loginMsg: '', loginForm: { url: '', user: '' },
   daily: { scope: 'all' }, pend: { owner: '', type: '', overdue: false }, tplEdit: null, forceMeta: false,
   ticketAcl: {}, clientMeetings: { client: '' },
   globalGanttMode: 'date', kpiTab: 'dashboard', kpiPeriod: isoDay(new Date()).slice(0,7), kpiClient: '*',
   railCollapsed: !!loadJSON(RAIL_KEY, false),
   navScroll: Math.max(0, Number(loadJSON('pm_hub_nav_scroll_v1', 0)) || 0),
+  aiPanelCollapsed: !!loadJSON('pm_ai_panel_collapsed_v1', false),
 };
 
 function go(v, id) {
@@ -1272,7 +1273,7 @@ function railHTML() {
     { v: 'slackSearch', icon: 'search', label: 'Slack - Buscar canales', group: 'COLABORACIÓN' },
     { v: 'slack', icon: 'hash', label: 'Slack · Canales sin ticket', group: 'COLABORACIÓN' },
     { v: 'portfolio', icon: 'refresh', label: 'Proyectos y sincronización', group: 'GESTIÓN' },
-    { v: 'gantt', icon: 'chart', label: 'Gantt general', group: 'PLANIFICACIÓN' },
+    { v: 'gantt', icon: 'chart', label: isAdmin() ? 'Gantt general' : 'Mi Gantt', group: 'PLANIFICACIÓN' },
     { v: 'ganttUser', icon: 'user', label: 'Gantt por usuario', group: 'PLANIFICACIÓN' },
     { v: 'tickets', icon: 'file', label: 'Tickets', group: 'SEGUIMIENTO' },
     { v: 'kpis', icon: 'chart', label: 'KPIs e indicadores', group: 'DIRECCIÓN' },
@@ -1285,7 +1286,7 @@ function railHTML() {
     { v: 'templates', icon: 'file', label: 'Plantillas', group: 'RECURSOS' },
     { v: 'archive', icon: 'archive', label: 'Archivo', group: 'RECURSOS' },
     { v: 'team', icon: 'settings', label: 'Equipo y accesos', group: 'ADMINISTRACIÓN' },
-  ].filter(x => canViewModule(moduleForRoute(x.v)));
+  ].filter(x => canViewModule(moduleForRoute(x.v)) && (isAdmin() || x.v !== 'ganttUser'));
   let last = '';
   const links = nav.map(x => {
     const heading = x.group !== last ? `<div class="nav-group">${x.group}</div>` : '';
@@ -1320,7 +1321,10 @@ function tabsHTML() {
     const t = S.tickets[id]; if (!t) return '';
     return `<div class="tab ${UI.route.v === 'ticket' && UI.route.id === id ? 'on' : ''}" data-act="openTicket" data-id="${id}"><span class="t">${esc(t.subject)} #${id}</span><span class="x" data-act="closeTab" data-id="${id}">${ic('x', 12)}</span></div>`;
   }).join('');
-  return `<div class="tabs">${home}${tks}<div class="grow"></div><div class="sync">${aiPickerHTML()}<span class="me" title="${esc(SH.err ? 'Sin sincronizar con el equipo: ' + SH.err : SH.last ? 'Sincronizado con el equipo ' + ago(SH.last) : 'Sesión')}">${esc(prettyUser(meName()))} · ${esc(roleName())}${restricted() ? ' · ' + myClients().length + ' cliente(s)' : ''}${C.health && C.health.kv ? `<i class="sdot ${SH.err ? 'bad' : ''}"></i>` : ''}</span><span id="syncMsg">${syncHTML()}</span><button data-act="refresh" title="Actualizar ahora">${ic('refresh', 14)}<span>Actualizar</span></button></div></div>`;
+  const slackTab = UI.slackView && UI.slackView.detail && UI.slackView.detail.channel
+    ? `<div class="tab ${['slack','slackSearch'].includes(UI.route.v) ? 'on' : ''}" data-act="slackChannelFocus"><span class="t">${ic('hash',12)} #${esc(UI.slackView.detail.channel.name)}</span><span class="x" data-act="slackChannelClose">${ic('x',12)}</span></div>`
+    : '';
+  return `<div class="tabs">${home}${tks}${slackTab}<div class="grow"></div><div class="sync">${aiPickerHTML()}<span class="me" title="${esc(SH.err ? 'Sin sincronizar con el equipo: ' + SH.err : SH.last ? 'Sincronizado con el equipo ' + ago(SH.last) : 'Sesión')}">${esc(prettyUser(meName()))} · ${esc(roleName())}${restricted() ? ' · ' + myClients().length + ' cliente(s)' : ''}${C.health && C.health.kv ? `<i class="sdot ${SH.err ? 'bad' : ''}"></i>` : ''}</span><span id="syncMsg">${syncHTML()}</span><button data-act="refresh" title="Actualizar ahora">${ic('refresh', 14)}<span>Actualizar</span></button></div></div>`;
 }
 function bellHTML() {
   const items = S.notifications.slice(0, 40).map(a => `<div class="al ${a.read ? '' : 'un'}" data-act="alertGo" data-id="${a.tid}" data-aid="${a.id}"><div>${ic(['vence','hours'].includes(a.kind) ? 'clock' : a.kind === 'avance' ? 'refresh' : a.kind === 'cal' ? 'cal' : 'bell', 16)}</div><div><div>${esc(a.text)}</div><div class="muted sm">${ago(a.ts)}</div></div></div>`).join('');
@@ -1493,6 +1497,7 @@ function globalPlanTemplateModal() {
   openModal(`<div class="row sp"><div><h2>Aplicar plantilla al Gantt general</h2><p class="muted sm">${esc(S.planTemplate.name||'Proyecto estándar')} · ${S.planTemplate.items.length} fases editables</p></div><button class="btn" data-act="closeModal">Cerrar</button></div>
     <label class="lb">Cliente *<input id="gpt_client" list="gpt_clients" placeholder="Nombre del cliente" required><datalist id="gpt_clients">${clients.map(c=>`<option value="${esc(c)}">`).join('')}</datalist></label>
     <label class="lb">Proyecto *<input id="gpt_project" placeholder="Nombre del proyecto" required></label>
+    <label class="lb">Cuenta PM Hub responsable del seguimiento <span class="muted sm">(opcional; permite que esas fases aparezcan en «Mi Gantt» de esa persona)</span><select id="gpt_assigned_user"><option value="">Sin asignar a una cuenta PM Hub</option>${[...(C.me&&C.me.users||[]),...(UI.um.users||[])].filter((u,i,a)=>u&&u.user&&u.active!==false&&a.findIndex(x=>x.user===u.user)===i).map(u=>`<option value="${esc(u.user)}">${esc(u.displayName||prettyUser(u.user))}</option>`).join('')}</select></label>
     <div class="notice-manual-ai">Se agregarán las fases de la plantilla al Gantt general como actividades PM Hub independientes. No se crearán tickets en Zendesk ni se modificarán actividades existentes.</div>
     <div class="row sp"><button class="btn" data-act="closeModal">Cancelar</button><button class="btn pri" data-act="globalPlanTemplateConfirm">Aplicar ${S.planTemplate.items.length} fases</button></div>`);
 }
@@ -1519,6 +1524,7 @@ function globalGanttView(scope = 'all', targetUser = '') {
   const sorted = all.slice().sort((a,b)=>mode==='manual'?(Number(a.order||999999)-Number(b.order||999999)):String(a.start||'9999').localeCompare(String(b.start||'9999'))||String(a.end||'9999').localeCompare(String(b.end||'9999')));
   const scheduled = sorted.filter(x=>x.start && x.end);
   const unscheduled = sorted.length - scheduled.length;
+  const ganttUsers = [...(C.me&&C.me.users||[]),...(UI.um.users||[])].filter((u,i,a)=>u&&u.user&&u.active!==false&&a.findIndex(x=>x.user===u.user)===i).sort((a,b)=>String(a.displayName||a.user).localeCompare(String(b.displayName||b.user),'es'));
   const rows = sorted.map((p,i)=>{
     const state = p.status || (p.done ? 'Completado' : p.start&&p.end ? itemState(p) : 'Por iniciar');
     const global = !!p.global && scope !== 'user';
@@ -1534,6 +1540,7 @@ function globalGanttView(scope = 'all', targetUser = '') {
       <td>${global ? `<input class="mini" data-ch="globalPlanField" data-id="${esc(p.id)}" data-k="project" value="${esc(p.project)}">` : link}</td>
       <td>${global ? `<input class="mini" data-ch="globalPlanField" data-id="${esc(p.id)}" data-k="area" value="${esc(p.area)}">` : editableTicket ? `<input class="mini" data-ch="globalTicketItemField" data-id="${esc(p.recordId)}" data-item="${esc(p.id)}" data-k="area" value="${esc(p.area||'')}">` : esc(p.area||'—')}</td>
       <td>${global ? `<input class="mini" data-ch="globalPlanField" data-id="${esc(p.id)}" data-k="who" value="${esc(p.who)}">` : editableTicket ? `<input class="mini" data-ch="globalTicketItemField" data-id="${esc(p.recordId)}" data-item="${esc(p.id)}" data-k="who" value="${esc(p.who||'')}">` : esc(p.who || 'Por asignar')}</td>
+      <td>${global && scope !== 'user' && canEditModule('gantt') ? `<select class="mini" data-ch="globalPlanField" data-id="${esc(p.id)}" data-k="assignedUser"><option value="">Sin asignar</option>${ganttUsers.map(u=>`<option value="${esc(u.user)}" ${String(p.assignedUser||'')===String(u.user)?'selected':''}>${esc(u.displayName||prettyUser(u.user))}</option>`).join('')}</select>` : esc(p.assignedUser ? (ganttUsers.find(u=>u.user===p.assignedUser)?.displayName||prettyUser(p.assignedUser)) : '—')}</td>
       <td>${global ? `<input type="date" class="mini" data-ch="globalPlanField" data-id="${esc(p.id)}" data-k="start" value="${esc(p.start)}">` : editableTicket ? `<input type="date" class="mini" data-ch="globalTicketItemField" data-id="${esc(p.recordId)}" data-item="${esc(p.id)}" data-k="start" value="${esc(p.start||'')}">` : esc(p.start ? fmtDue(p.start) : '—')}</td>
       <td>${global ? `<input type="date" class="mini" data-ch="globalPlanField" data-id="${esc(p.id)}" data-k="end" value="${esc(p.end)}">` : editableTicket ? `<input type="date" class="mini" data-ch="globalTicketItemField" data-id="${esc(p.recordId)}" data-item="${esc(p.id)}" data-k="end" value="${esc(p.end||'')}">` : esc(p.end ? fmtDue(p.end) : '—')}</td>
       <td>${global ? `<select class="mini" data-ch="globalPlanField" data-id="${esc(p.id)}" data-k="status">${['Por iniciar','En curso','Esperando cliente','En espera','Bloqueado','En revisión','Completado'].map(v=>`<option ${state===v?'selected':''}>${v}</option>`).join('')}</select>` : editableTicket ? `<select class="mini" data-ch="globalTicketItemField" data-id="${esc(p.recordId)}" data-item="${esc(p.id)}" data-k="status">${['Por iniciar','En curso','Esperando cliente','En espera','Bloqueado','En revisión','Completado'].map(v=>`<option value="${v}" ${state===v?'selected':''}>${v}</option>`).join('')}</select>` : esc(state)}${p.updatedBy?`<div class="muted xs">Editado por ${esc(prettyUser(p.updatedBy))} · ${esc(fmtTS(p.updatedAt))}</div>`:''}</td>
@@ -1562,15 +1569,16 @@ function globalGanttView(scope = 'all', targetUser = '') {
   const sourceSelect = `<select data-ch="globalGanttSource">${sourceOpts.map(([v,l])=>`<option value="${v}" ${srcFilter===v?'selected':''}>${l}</option>`).join('')}</select>`;
   const clientSelect = `<select data-ch="globalGanttClient"><option value="*" ${clientFilter==='*'?'selected':''}>Todos los clientes</option>${clientOptions().map(c=>`<option value="${esc(c)}" ${cmp(c)===cmp(clientFilter)?'selected':''}>${esc(c)}</option>`).join('')}</select>`;
   const templateControls = scope !== 'user' && isAdmin() ? (S.planTemplate ? `<button class="btn" data-act="globalPlanTemplateApply">${ic('list',14)} Aplicar plantilla</button><button class="btn" data-act="planTemplateEdit">${ic('edit',14)} Editar plantilla</button>` : `<button class="btn" data-act="planTemplateRestore">${ic('refresh',14)} Restaurar plantilla predeterminada</button>`) : '';
-  const pageTitle = scope === 'user' ? 'Mi Gantt' : 'Gantt general';
-  const pageLead = scope === 'user' ? `Actividades asignadas a ${esc(ganttUserRecord(targetUser).displayName || prettyUser(targetUser))}. Esta vista solo muestra tus actividades y es de consulta.` : 'Vista consolidada de Zendesk, Slack, Status por cliente, reuniones, plantillas y actividades independientes de PM Hub.';
-  return `<div class="page wide-page global-gantt-page"><div class="section-head"><div><h1>${pageTitle}</h1><p class="lead">${pageLead}</p></div><div class="row wrap">${templateControls}<label class="row sm">Orden <select data-ch="globalGanttMode"><option value="date" ${mode==='date'?'selected':''}>Fecha de inicio</option><option value="manual" ${mode==='manual'?'selected':''}>Orden manual</option></select></label>${canViewModule('kpis')?`<button class="btn" data-act="kpiGanttConfig">${ic('chart',14)} Configurar mediciones</button>`:''}</div></div>
+  const pageTitle = scope === 'user' ? (targetUser===meName()?'Mi Gantt':'Gantt por usuario') : 'Gantt general';
+  const pageLead = scope === 'user' ? `Actividades asignadas a ${esc(ganttUserRecord(targetUser).displayName || prettyUser(targetUser))}. Esta vista solo muestra las actividades asignadas a esa cuenta y es de consulta.` : 'Vista consolidada de Zendesk, Slack, Status por cliente, reuniones, plantillas y actividades independientes de PM Hub.';
+  const scopeControls = isAdmin() ? `<div class="gantt-scope-controls"><button class="btn ${scope!=='user'?'pri':''}" data-act="ganttScope" data-mode="all">${ic('layout',13)} General</button><button class="btn ${scope==='user'?'pri':''}" data-act="ganttScope" data-mode="user">${ic('user',13)} Por usuario</button>${scope==='user'?`<select data-ch="globalGanttTargetUser" aria-label="Seleccionar usuario">${ganttUsers.map(u=>`<option value="${esc(u.user)}" ${String(u.user)===String(targetUser)?'selected':''}>${esc(u.displayName||prettyUser(u.user))}</option>`).join('')}</select>`:''}</div>` : '';
+  return `<div class="page wide-page global-gantt-page"><div class="section-head"><div><h1>${pageTitle}</h1><p class="lead">${pageLead}</p></div><div class="row wrap">${scopeControls}${templateControls}<label class="row sm">Orden <select data-ch="globalGanttMode"><option value="date" ${mode==='date'?'selected':''}>Fecha de inicio</option><option value="manual" ${mode==='manual'?'selected':''}>Orden manual</option></select></label>${canViewModule('kpis')?`<button class="btn" data-act="kpiGanttConfig">${ic('chart',14)} Configurar mediciones</button>`:''}</div></div>
     <div class="global-gantt-filters"><label class="row sm">Origen ${sourceSelect}</label><label class="row sm">Cliente ${clientSelect}</label></div>
     <div class="global-gantt-summary"><div class="card"><b>${all.length}</b><span>Actividades consolidadas</span></div><div class="card"><b>${scheduled.length}</b><span>Con fechas</span></div><div class="card"><b>${unscheduled}</b><span>Sin fechas completas</span></div><div class="card"><b>${all.filter(x=>!x.done&&x.end&&x.end<isoDay(new Date())).length}</b><span>Vencidas</span></div></div>
-    ${scheduled.length ? ganttChart(scheduled.map(x=>({...x,area:`${x.client||'Sin cliente'} · ${x.area||'Sin área'}`})),{ganttOrderMode:mode}) : `<div class="empty">${scope === 'user' ? 'No hay actividades asignadas a tu cuenta. Pide que en el responsable del Gantt se registre tu nombre de usuario o nombre completo.' : 'Todavía no hay actividades con fechas en este filtro. Aplica la plantilla o agrega actividades de cualquier origen.'}</div>`}
+    ${scheduled.length ? ganttChart(scheduled.map(x=>({...x,area:`${x.client||'Sin cliente'} · ${x.area||'Sin área'}`})),{ganttOrderMode:mode}) : `<div class="empty">${scope === 'user' ? 'No hay actividades asignadas a esta cuenta. En el Gantt general, asigna una «Cuenta PM Hub» a las actividades o aplica la plantilla indicando quién dará seguimiento.' : 'Todavía no hay actividades con fechas en este filtro. Aplica la plantilla o agrega actividades de cualquier origen.'}</div>`}
     ${add}
     <div class="sec"><div class="row sp wrap"><h3>Actividades consolidadas (${all.length})</h3><span class="muted sm">Las actividades de Zendesk se actualizan desde su ticket; las actividades globales, de Slack, Status y plantilla se editan aquí.</span></div>
-      ${all.length?`<div class="table-scroll"><table class="tb global-gantt-table"><thead><tr><th>Hecho</th><th>Origen</th><th>Tipo</th><th>Actividad</th><th>Cliente</th><th>Proyecto / ticket</th><th>Área</th><th>Responsable</th><th>Inicio</th><th>Fecha de cierre</th><th>Estado</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`:'<div class="empty">No hay actividades registradas.</div>'}</div>
+      ${all.length?`<div class="table-scroll"><table class="tb global-gantt-table"><thead><tr><th>Hecho</th><th>Origen</th><th>Tipo</th><th>Actividad</th><th>Cliente</th><th>Proyecto / ticket</th><th>Área</th><th>Responsable</th><th>Cuenta PM Hub</th><th>Inicio</th><th>Fecha de cierre</th><th>Estado</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`:'<div class="empty">No hay actividades registradas.</div>'}</div>
   </div>`;
 }
 function defaultKpiCatalog() {
@@ -1769,8 +1777,8 @@ function viewBody() {
     case 'ticket': return S.tickets[UI.route.id] ? ticketView(S.tickets[UI.route.id]) : '<div class="empty">Ticket no encontrado</div>';
     case 'tickets': return ticketsView();
     case 'portfolio': return portfolioView();
-    case 'gantt': return globalGanttView();
-    case 'ganttUser': return globalGanttUserView();
+    case 'gantt': return isAdmin() ? globalGanttView(UI.globalGanttScope === 'user' ? 'user' : 'all', UI.globalGanttTargetUser || meName()) : globalGanttUserView();
+    case 'ganttUser': return isAdmin() ? globalGanttView('user', UI.globalGanttTargetUser || meName()) : globalGanttUserView();
     case 'kpis': return kpiView();
     case 'intake': return intakeView();
     case 'meetings': return clientMeetingsView();
@@ -1849,16 +1857,19 @@ function ticketView(t) {
   const ru = C.users[t.requesterId], ag = C.users[t.assigneeId];
   const body = ({ conv: convTab, slack: slackTab, seg: segTab, gantt: ganttTab, meet: meetTab, tpl: tplTab, req: requirementTab, access: ticketAccessTab, history: ticketHistoryTab })[tab](t);
   const canManage = canEditModule('ticket') || isAdmin();
+  const aiCollapsed = !!UI.aiPanelCollapsed;
+  const aiAside = isAdmin() ? (aiCollapsed
+    ? `<aside class="tk-right ai-collapsed"><button class="ai-restore" data-act="aiPanelToggle" title="Mostrar Asistente IA privado">${ic('spark',18)}<span>IA</span></button></aside>`
+    : `<aside class="tk-right">${aiPanel(t)}</aside>`) : '';
   return `<div class="crumbs"><span>${esc(t.client || 'Sin cliente')}</span><span>${esc(ru ? ru.name : 'Solicitante')}</span><span>${tagT(t.type)} <b>Ticket #${t.id}</b></span><span class="grow" style="flex:1"></span>
       ${zdLink(t) ? `<a href="${zdLink(t)}" target="_blank" rel="noopener">${ic('ext', 14)} Abrir en Zendesk</a>` : ''}${slLink(t) ? `<a href="${slLink(t)}" target="_blank" rel="noopener">${ic('hash', 14)} Abrir canal de Slack</a>` : ''}</div>
-    <div class="tk ${isAdmin() ? '' : 'tk-no-ai'}"><aside class="tk-left">${propsHTML(t, ru, ag)}</aside>
+    <div class="tk ${isAdmin() ? (aiCollapsed ? 'tk-ai-collapsed' : '') : 'tk-no-ai'}"><aside class="tk-left">${propsHTML(t, ru, ag)}</aside>
     <section class="tk-center"><div class="tk-head"><div><h2>${esc(t.subject)}</h2><div class="muted sm">${esc(t.formName || TYPES[t.type])} · creado ${fmtTS(t.createdAt)} · actividad ${ago(lastActivity(t))}</div></div>
       <div class="row"><button class="btn" data-act="refreshOne" data-id="${t.id}" title="Actualizar este ticket">${ic('refresh', 14)}</button>${canEditModule('status') ? `<button class="btn" data-act="timeEntryAdd" data-id="${t.id}" title="Registrar tiempo trabajado">${ic('clock',14)} Horas</button>` : ''}${canManage ? `<button class="btn" data-act="archiveOnly" data-id="${t.id}" title="Archiva el ticket sin generar resumen">${ic('archive', 14)} Archivar</button><button class="btn pri" data-act="closeTicket" data-id="${t.id}" ${UI.busy['close' + t.id] ? 'disabled' : ''} title="Arma el resumen final para revisarlo y firmarlo antes de archivar">${ic('archive', 14)} ${UI.busy['close' + t.id] ? 'Generando…' : 'Archivar y generar resumen'}</button>` : ''}</div></div>
       <div class="tk-tabs">${T('seg', 'check', 'Seguimiento')}${allowedTabs.includes('gantt') ? T('gantt', 'chart', 'Gantt y plan') : ''}${T('conv', 'mail', 'Zendesk')}${allowedTabs.includes('slack') ? T('slack', 'hash', 'Slack') : ''}${allowedTabs.includes('meet') ? T('meet', 'mic', 'Reuniones') : ''}${allowedTabs.includes('access') ? T('access', 'users', 'Involucrados') : ''}${T('history', 'clock', 'Historial')}${allowedTabs.includes('tpl') ? T('tpl', 'file', 'Plantillas') : ''}</div>
       <div class="tk-body">${body}</div></section>
-    ${isAdmin() ? `<aside class="tk-right">${aiPanel(t)}</aside>` : ''}</div>`;
+    ${aiAside}</div>`;
 }
-
 function propsHTML(t, ru, ag) {
   const ns = nextStep(t);
   const sug = slackSuggestions(t).slice(0, 60);
@@ -2082,10 +2093,10 @@ function ticketAccessTab(t) {
     ${owner?`<div class="row wrap"><button class="btn pri" data-act="ticketAclSave" data-id="${t.id}">Guardar accesos manuales</button><span class="muted sm">Los permisos se verifican en el Worker.</span></div>`:''}</div>`;
 }
 function ticketHistoryTab(t) {
-  const items = (t.audit || []).slice().sort((a,b)=>(b.at||0)-(a.at||0));
-  const logs = (S.log || []).filter(x=>String(x.tid)===String(t.id)).slice().sort((a,b)=>(b.at||0)-(a.at||0));
-  const all = [...items, ...logs.map(x=>({id:x.id,at:x.at,by:x.by,action:'Actividad',detail:x.txt}))].sort((a,b)=>(b.at||0)-(a.at||0));
-  return `<div class="sec"><div class="row sp"><h3>Historial de cambios · #${esc(t.id)}</h3><span class="muted sm">Cada cambio registra usuario y fecha</span></div>${all.length?`<div class="audit-list">${all.map(x=>`<article><div class="audit-avatar">${esc(inits(prettyUser(x.by||'Sistema')))}</div><div><b>${esc(prettyUser(x.by||'Sistema'))}</b><span>${esc(x.action||'Actualización')} · ${esc(fmtTS(x.at))}</span>${x.detail?`<p>${esc(x.detail)}</p>`:''}</div></article>`).join('')}</div>`:'<div class="empty">Aún no hay modificaciones registradas.</div>'}</div>`;
+  const items = (t.audit || []).map((x,i)=>({...x,_source:'ticket',_index:i})).sort((a,b)=>(b.at||0)-(a.at||0));
+  const logs = (S.log || []).filter(x=>String(x.tid)===String(t.id)).map((x,i)=>({...x,_source:'log',_index:i})).sort((a,b)=>(b.at||0)-(a.at||0));
+  const all = [...items, ...logs].sort((a,b)=>(b.at||0)-(a.at||0));
+  return `<div class="sec"><div class="row sp"><h3>Historial de cambios · #${esc(t.id)}</h3><span class="muted sm">Cada cambio registra usuario y fecha${isAdmin()?' · El administrador puede retirar entradas':''}</span></div>${all.length?`<div class="audit-list">${all.map(x=>`<article><div class="audit-avatar">${esc(inits(prettyUser(x.by||'Sistema')))}</div><div class="audit-entry-content"><b>${esc(prettyUser(x.by||'Sistema'))}</b><span>${esc(x.action||'Actualización')} · ${esc(fmtTS(x.at))}</span>${x.detail||x.txt?`<p>${esc(x.detail||x.txt)}</p>`:''}</div>${isAdmin()?`<button class="ibtn audit-delete" data-act="historyDelete" data-tid="${esc(t.id)}" data-source="${x._source}" data-hid="${esc(x.id||'')}" data-hat="${Number(x.at||0)}" title="Eliminar esta entrada del historial">${ic('trash',13)}</button>`:''}</article>`).join('')}</div>`:'<div class="empty">Aún no hay modificaciones registradas.</div>'}</div>`;
 }
 
 /* ---------- reuniones generales por cliente ---------- */
@@ -2112,7 +2123,7 @@ function tplTab(t) {
 function aiPanel(t) {
   const a = t.ai && t.ai.data, b = UI.busy['ai' + t.id];
   const items = (arr, kind) => (arr || []).map((x, i) => `<div class="aiitem"><div class="tx">${esc(x.texto)}<div>${x.responsable ? ownP(x.responsable) : ''} <span class="muted sm">${x.vence && x.vence !== 'null' ? 'vence ' + fmtDue(x.vence) : ''}</span></div></div><button class="btn sm" data-act="aiAdd" data-id="${t.id}" data-kind="${kind}" data-i="${i}" title="Agregar a Seguimiento">${ic('plus', 13)}</button></div>`).join('');
-  return `<div class="row sp" style="margin-bottom:10px"><h3>${ic('spark', 16)} Asistente IA privado</h3><span class="muted sm">${t.ai ? ago(t.ai.ts) : ''}</span></div>
+  return `<div class="row sp ai-panel-heading" style="margin-bottom:10px"><h3>${ic('spark', 16)} Asistente IA privado</h3><span class="muted sm">${t.ai ? ago(t.ai.ts) : ''}</span><button class="ibtn" data-act="aiPanelToggle" title="Ocultar el panel y ampliar el ticket">${ic('chev',14)}</button></div>
     <button class="btn pri" style="width:100%;justify-content:center" data-act="analyze" data-id="${t.id}" ${b || !canAI() || aiQuotaRemaining()===0 ? 'disabled' : ''}>${b ? '<span class="spin" style="display:inline-block">' + ic('refresh', 14) + '</span> Analizando…' : aiQuotaRemaining()===0 ? 'Límite de IA por hora' : ic('spark', 14) + ' Analizar ticket (Zendesk + Slack)'}</button>
     ${canAssignTech() ? `<button class="btn" style="width:100%;justify-content:center;margin-top:6px" data-act="techEdit" data-id="${t.id}">${ic('hash', 14)} Asignar responsable técnico${techOf(t).name ? ': ' + esc(trunc(techOf(t).name, 22)) : ''}</button>` : ''}
     <details style="margin:10px 0"><summary>Agregar contexto o instrucción</summary><textarea data-ch="extra" data-id="${t.id}" placeholder="Pega correos, notas de llamada, algo que no esté en Zendesk/Slack…" style="margin-top:8px">${esc(UI.extra[t.id] || '')}</textarea><input type="text" id="aiInstr" placeholder="Instrucción para las respuestas (ej: tono más firme)" style="margin-top:6px"><button class="btn sm" style="margin-top:6px" data-act="analyze" data-id="${t.id}" data-instr="1">Regenerar con instrucción</button></details>
@@ -2474,28 +2485,37 @@ function slackChannelDetailHTML() {
   const members = detail.members || [];
   const messages = (detail.messages || []).slice(-100).reverse();
   const saved = (S.slackNoTicket || []).map(String).includes(String(selected.id));
-  return `<section class="slack-channel-workspace slack-channel-workspace-v48">
-    <aside class="slack-channel-sidebar">
-      <div class="slack-channel-symbol">#</div>
-      <h2>#${esc(selected.name)}</h2>
-      <span class="pill ${selected.private?'p-cliente':'p-grey'}">${selected.private?'Privado':'Público'}</span>
-      <div class="slack-channel-meta"><span>${Number(selected.num_members||members.length)} integrantes</span><span>${selected.archived?'Archivado':'Activo'}</span><span>${selected.created?'Creado '+new Date(selected.created*1000).toLocaleDateString('es-PE'):'Canal Slack'}</span></div>
-      <h3>Integrantes (${members.length})</h3>
-      <div class="slack-members">${members.map(m=>`<div class="slack-member"><span class="avatar">${esc(inits(m.name||m.id))}</span><span><b>${esc(m.name||m.id)}</b><small>${esc(m.email||'Sin correo disponible')}</small></span><span class="pill ${m.accountUser?'p-green':'p-grey'}">${m.accountUser?'PM Hub: '+esc(prettyUser(m.accountUser)):'Sin cuenta PM Hub'}</span></div>`).join('')||'<div class="muted">No se pudieron recuperar los integrantes.</div>'}</div>
-    </aside>
-    <main class="slack-channel-main">
-      <div class="slack-channel-main-head"><div><span class="muted xs">ESPACIO DE COLABORACIÓN · SLACK</span><h2>#${esc(selected.name)}</h2><p class="muted sm">Actividad e integrantes del canal. Este espacio es independiente de los módulos de tickets.</p></div><button class="btn" data-act="slackChannelClose">Volver a canales</button></div>
-      <div class="slack-workspace-tabs"><span class="on">${ic('mail',14)} Actividad</span><span>${ic('users',14)} Involucrados (${members.length})</span></div>
-      <div class="slack-messages">${messages.map(m=>`<article><div class="row sp"><b>${esc(detail.users?.[m.user]||m.user||'Slack')}</b><small>${esc(fmtSlackTS(m.ts))}</small></div><p>${esc(m.text||'')}</p></article>`).join('')||'<div class="muted">No hay mensajes disponibles.</div>'}</div>
-    </main>
-    <aside class="slack-channel-actions">
-      <h3>Canal en PM Hub</h3>
-      <p class="muted sm">Este espacio de Slack es independiente. Puedes guardarlo en tu lista de canales sin ticket sin crear ni modificar registros externos.</p>
-      ${canEditModule('slack') ? (saved ? `<button class="btn danger block" data-act="slackChannelRemove" data-id="${esc(selected.id)}">${ic('x',14)} Quitar de Canales sin ticket</button>` : `<button class="btn pri block" data-act="slackChannelAdd" data-id="${esc(selected.id)}">${ic('plus',14)} Añadir a Canales sin ticket</button>`) : `<span class="pill p-grey">Solo consulta</span>`}
-      ${canViewModule('gantt') ? `<button class="btn block" data-act="slackAddToGantt" data-id="${esc(selected.id)}">${ic('chart',14)} Agregar al Gantt</button>` : ''}
-      <div class="notice-manual-ai">La lista se actualiza únicamente al pulsar «Actualizar» en la barra superior.</div>
-    </aside>
-  </section>`;
+  const detailTab = UI.slackView.detailTab === 'members' ? 'members' : 'activity';
+  const memberRows = members.map(m=>`<article class="slack-ticket-member"><span class="avatar">${esc(inits(m.name||m.id))}</span><div><b>${esc(m.name||m.id)}</b><small>${esc(m.email||'Sin correo disponible')}</small></div><span class="pill ${m.accountUser?'p-green':'p-grey'}">${m.accountUser?'PM Hub: '+esc(prettyUser(m.accountUser)):'Sin cuenta PM Hub'}</span></article>`).join('');
+  const activityHTML = `<div class="slack-ticket-messages">${messages.map(m=>`<article><div class="row sp"><b>${esc(detail.users?.[m.user]||m.user||'Slack')}</b><small>${esc(fmtSlackTS(m.ts))}</small></div><p>${esc(m.text||'')}</p></article>`).join('')||'<div class="muted">No hay mensajes disponibles.</div>'}</div>`;
+  const membersHTML = `<div class="slack-ticket-members">${memberRows||'<div class="empty">No se pudieron recuperar los integrantes.</div>'}</div>`;
+  return `<div class="crumbs slack-ticket-crumbs"><span>Slack</span><span>Colaboración</span><span><b>#${esc(selected.name)}</b></span><span class="grow"></span><span class="pill ${selected.private?'p-cliente':'p-grey'}">${selected.private?'Privado':'Público'}</span></div>
+    <div class="tk slack-ticket-shell">
+      <aside class="tk-left slack-ticket-left">
+        <div class="slack-channel-symbol">#</div>
+        <h2>#${esc(selected.name)}</h2>
+        <div class="slack-channel-meta"><span>${Number(selected.num_members||members.length)} integrantes</span><span>${selected.archived?'Archivado':'Activo'}</span><span>${selected.created?'Creado '+new Date(selected.created*1000).toLocaleDateString('es-PE'):'Canal Slack'}</span></div>
+        <div class="slack-ticket-side-stat"><b>${members.length}</b><span>Integrantes recuperados</span></div>
+        <div class="slack-ticket-side-stat"><b>${messages.length}</b><span>Mensajes cargados</span></div>
+        <p class="muted sm">Espacio de colaboración independiente de Zendesk. No se crea ni modifica ningún ticket externo.</p>
+      </aside>
+      <section class="tk-center slack-ticket-center">
+        <div class="tk-head slack-ticket-head"><div><span class="muted xs">ESPACIO DE COLABORACIÓN · SLACK</span><h2>#${esc(selected.name)}</h2><div class="muted sm">Actividad, participantes y seguimiento del canal.</div></div><div class="row"><button class="btn" data-act="slackChannelRefresh" data-id="${esc(selected.id)}" title="Actualizar actividad del canal">${ic('refresh',14)} Actualizar actividad</button><button class="btn" data-act="slackChannelClose">Volver a canales</button></div></div>
+        <div class="tk-tabs slack-ticket-tabs">
+          <button class="${detailTab==='activity'?'on':''}" data-act="slackDetailTab" data-tab="activity">${ic('mail',14)} Actividad</button>
+          <button class="${detailTab==='members'?'on':''}" data-act="slackDetailTab" data-tab="members">${ic('users',14)} Involucrados (${members.length})</button>
+        </div>
+        <div class="tk-body slack-ticket-body">${detailTab==='members'?membersHTML:activityHTML}</div>
+      </section>
+      <aside class="tk-right slack-ticket-right">
+        <div class="row sp"><h3>Canal en PM Hub</h3><span class="pill p-green">Slack</span></div>
+        <p class="muted sm">Este espacio se gestiona desde PM Hub, sin paneles ni acciones de Zendesk.</p>
+        ${canEditModule('slack') ? (saved ? `<button class="btn danger block" data-act="slackChannelRemove" data-id="${esc(selected.id)}">${ic('x',14)} Quitar de Canales sin ticket</button>` : `<button class="btn pri block" data-act="slackChannelAdd" data-id="${esc(selected.id)}">${ic('plus',14)} Añadir a Canales sin ticket</button>`) : `<span class="pill p-grey">Solo consulta</span>`}
+        ${canViewModule('gantt') ? `<button class="btn block" data-act="slackAddToGantt" data-id="${esc(selected.id)}">${ic('chart',14)} Agregar al Gantt</button>` : ''}
+        <button class="btn block" data-act="slackChannelClose">${ic('chev',14)} Volver a canales</button>
+        <div class="notice-manual-ai">Los canales y su lista se actualizan únicamente al pulsar «Actualizar» en la barra superior. La actividad del canal se consulta al abrirla o al pulsar «Actualizar actividad».</div>
+      </aside>
+    </div>`;
 }
 function slackView() {
   const savedIds = new Set((S.slackNoTicket || []).map(String));
@@ -2906,7 +2926,7 @@ const restricted = () => !isAdmin();
 const clientOk = c => isAdmin() || (!!cmp(c) && myClients().some(a => cmp(a) === cmp(c)));
 const scopeTxt = c => c === '*' ? 'Todos los clientes' : (!Array.isArray(c) || !c.length ? 'Sin clientes asignados' : (c.length <= 2 ? c.join(', ') : `${c.length} clientes`));
 
-const VIEW_ACT = new Set(['clientUpdateEdit','clientStatusSave','slackTab','slackRefresh','dfClear','noop','doLogin','logout','nav','bell','alertGo','alertsRead','openTicket','closeTab','calNav','calType','calDay','calWho','calClear','selectDash','toggleFolder','dfType','ttab','closeTab','closeModal','refresh','refreshOne','copyEl','dailyCopy','dailyCopyHTML','archCopy','archDl','stType','stCopy','stPrint','gz','viewLevel','viewEdit','pendF','tplSel','tplRegen','tplMail','testConn','askNotif','exportData','syncNow','briefClose','copyCred','owedF','owedCopy','owedCopyBy','reqExport','downloadMeetingAudio','clientMeetingsGo','toggleRail','portfolioSelectAll','portfolioClearSelection','portfolioOpenProject','slackChannelOpen','slackChannelClose','kpiTab','kpiGanttConfig']);
+const VIEW_ACT = new Set(['clientUpdateEdit','clientStatusSave','slackTab','slackRefresh','dfClear','noop','doLogin','logout','nav','bell','alertGo','alertsRead','openTicket','closeTab','calNav','calType','calDay','calWho','calClear','selectDash','toggleFolder','dfType','ttab','closeTab','closeModal','refresh','refreshOne','copyEl','dailyCopy','dailyCopyHTML','archCopy','archDl','stType','stCopy','stPrint','gz','viewLevel','viewEdit','pendF','tplSel','tplRegen','tplMail','testConn','askNotif','exportData','syncNow','briefClose','copyCred','owedF','owedCopy','owedCopyBy','reqExport','downloadMeetingAudio','clientMeetingsGo','toggleRail','portfolioSelectAll','portfolioClearSelection','portfolioOpenProject','slackChannelOpen','slackChannelClose','slackChannelFocus','slackDetailTab','slackChannelRefresh','aiPanelToggle','kpiTab','kpiGanttConfig']);
 const VIEW_CH = new Set(['dfilter','calSel','calOpt','stSel','stChk','pendOver','dailyScope','viewLevel','viewCol','viewKpi','viewHide','tplPick','tplText','extra','owedSel','clientMeetingsSel','portfolioToggleProject','portfolioSearch','portfolioViewMode','portfolioAiMode','slackSearch','slackPrivacy','clientStatusSel','globalGanttMode','kpiPeriod','kpiClient']);
 const AI_ACT = new Set(['triageEval','transcribeSaved','aiMenu','aiRun','aiStop','analyze','techRead','repAI','owedAI','owedBatch','aiBatch','stAI','briefAI','dailyAI','tplPolish','summarize','finalAI','aiModels','portfolioAI']);
 function roGuard(kind, name, el) {
@@ -3049,7 +3069,7 @@ function usersCard() {
   }).join('');
   const cred = UI.um.cred ? `<div class="aibox" style="margin-top:12px"><h4>Credenciales · copia la contraseña ahora</h4><div>Usuario: <b id="cr_user">${esc(UI.um.cred.user)}</b> · Rol: ${esc(UI.um.cred.roleName || ROLE_LABEL[UI.um.cred.role])} · Acceso: ${esc(scopeTxt(UI.um.cred.clients))}</div><div>Contraseña: <code id="cr_pass">${esc(UI.um.cred.pass)}</code></div><div class="row" style="margin-top:8px"><button class="btn sm" data-act="copyEl" data-el="cr_pass">${ic('copy', 13)} Copiar contraseña</button><button class="btn sm" data-act="copyCred">${ic('copy', 13)} Copiar mensaje</button></div></div>` : '';
   const d = UI.um.draft, pf = profDef(d.profile), custom = d.profile === 'custom';
-  const create = isAdmin() ? (kvOk ? `<div class="aibox create-user" style="margin-top:12px"><h4>Crear acceso para un integrante</h4>
+  const create = isAdmin() ? (kvOk ? `<div class="aibox create-user" id="umCreatePanel" style="margin-top:12px"><h4>Crear acceso para un integrante</h4>
       <div class="create-user-grid"><label class="lb">Usuario<input type="text" id="um_user" data-ch="umDraft" data-k="user" placeholder="Ej. maria.perez" value="${esc(d.user)}"></label>
       <label class="lb">Perfil<select data-ch="umDraft" data-k="profile">${PROFILES.filter(p => p[0] !== 'admin').map(p => `<option value="${p[0]}" ${p[0] === d.profile ? 'selected' : ''}>${p[1]}</option>`).join('')}</select></label></div>
       <label class="lb">Nombre completo <input type="text" data-ch="umDraft" data-k="displayName" value="${esc(d.displayName || '')}" placeholder="Ej. María Pérez"></label>
@@ -3057,10 +3077,10 @@ function usersCard() {
       ${custom ? `<div class="create-user-grid"><label class="lb">Nombre del rol<input type="text" data-ch="umDraft" data-k="roleName" value="${esc(d.roleName || 'Rol personalizado')}" placeholder="Ej. Analista de proyectos"></label>
         <label class="lb">Tipo de usuario<select data-ch="umDraft" data-k="baseRole"><option value="editor" ${d.role !== 'lector' ? 'selected' : ''}>Colaborador · puede editar</option><option value="lector" ${d.role === 'lector' ? 'selected' : ''}>Consulta · solo lectura</option></select></label></div>
         ${permissionEditor(d.permissions, 'umPerm', d.role)}
-        <div class="notice-manual-ai">El acceso global está reservado al administrador principal.</div>${clientPicker(d.clients, 'umClient')}` : (!pf.all ? clientPicker(d.clients, 'umClient') : '')}
-      <div class="row wrap" style="margin-top:14px;justify-content:space-between"><span class="muted sm">Se generará una contraseña segura automáticamente. Completa un cliente autorizado; si no aparece en la lista, agrégalo manualmente.</span><button class="btn pri" data-act="userCreate">${ic('plus', 14)} Crear usuario</button></div></div>` : '<div class="muted sm" style="margin-top:10px">Para crear y administrar cuentas desde la plataforma, el Worker debe tener el binding <code>STATE</code>. Las cuentas declaradas en variables también se pueden gestionar aquí mediante permisos sobrescritos.</div>') : '';
+        <div class="notice-manual-ai">El acceso global está reservado al administrador principal. Los usuarios se crean desde esta página; no debes declararlos como variables individuales en Cloudflare.</div>${clientPicker(d.clients, 'umClient')}` : (!pf.all ? clientPicker(d.clients, 'umClient') : '')}
+      <div class="row wrap" style="margin-top:14px;justify-content:space-between"><span class="muted sm">Se generará una contraseña segura automáticamente. Completa un cliente autorizado; si no aparece en la lista, agrégalo manualmente.</span><button class="btn pri" data-act="userCreate">${ic('plus', 14)} Crear usuario</button></div></div>` : '<div class="notice-manual-ai" id="umCreatePanel" style="margin-top:12px"><b>Alta de usuarios desde PM Hub.</b> No necesitas crear una variable ni un secreto por cada persona. El administrador crea las cuentas desde esta página; el Worker solo requiere una única conexión de almacenamiento compartido llamada <code>STATE</code> para guardar de forma segura usuarios, contraseñas cifradas y permisos. Si no está conectada, solicita habilitarla una sola vez para toda la plataforma.</div>') : '';
   const log = (S.log || []).slice().sort((a, b) => b.at - a.at).slice(0, 20).map(l => `<tr class="${S.tickets[l.tid] ? 'click' : ''}" ${S.tickets[l.tid] ? `data-act="openTicket" data-id="${esc(l.tid)}"` : ''}><td class="muted sm" style="white-space:nowrap">${ago(l.at)}</td><td><b>${esc(l.by === 'IA' ? 'IA' : prettyUser(l.by))}</b></td><td>#${esc(l.tid)} · ${esc(l.txt)}</td></tr>`).join('');
-  return `<div class="card team-card" style="margin-bottom:16px"><div class="section-head"><div><h3>Equipo y accesos</h3><p>Administra perfiles de Project Manager, Tecnología, Cliente y roles personalizados. Elige los módulos y clientes que puede consultar cada integrante. La IA permanece exclusiva del administrador principal.</p></div><div class="row"><span class="pill p-inference">${list.length} usuario(s)</span><button class="btn sm" data-act="usersReload">${ic('refresh',13)} Actualizar usuarios</button></div></div>
+  return `<div class="card team-card" style="margin-bottom:16px"><div class="section-head"><div><h3>Equipo y accesos</h3><p>Administra perfiles de Project Manager, Tecnología, Cliente y roles personalizados. Elige los módulos y clientes que puede consultar cada integrante. La IA permanece exclusiva del administrador principal.</p></div><div class="row wrap"><span class="pill p-inference">${list.length} usuario(s)</span>${isAdmin()?`<button class="btn sm pri" data-act="userCreateFocus">${ic('plus',13)} Añadir usuario</button>`:''}<button class="btn sm" data-act="usersReload">${ic('refresh',13)} Actualizar usuarios</button></div></div>
     <div class="muted sm" style="margin:4px 0 10px">Tu perfil: <b>${esc(roleName())}</b>. Los permisos de módulo se combinan con el alcance de clientes. El administrador conserva acceso total.</div>
     ${list.length ? `<div class="table-scroll"><table class="tb"><thead><tr><th>Usuario</th><th>Perfil</th><th>Acceso</th><th>IA</th><th>Origen</th><th>Último acceso</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : '<div class="muted">Cargando equipo…</div>'}
     ${UI.um.err && isAdmin() ? `<div class="login-err">${esc(UI.um.err)}</div>` : ''}${isAdmin() && !kvOk ? `<div class="notice-manual-ai" style="margin-top:12px"><b>No se pueden crear cuentas todavía.</b> El Worker respondió sin el binding KV <code>STATE</code>. En Cloudflare, abre Settings → Bindings → Add → KV namespace, asigna el nombre <code>STATE</code> y selecciona el namespace de PM Hub. Después pulsa «Actualizar usuarios».</div>` : ''}${create}${cred}
@@ -4021,6 +4041,65 @@ Object.assign(ACT, {
   }
 });
 
+
+Object.assign(ACT, {
+  userCreateFocus: () => {
+    if (!isAdmin()) return toast('Solo el administrador principal puede añadir usuarios.', 'err');
+    const panel = $('#umCreatePanel');
+    if (!panel) return toast('No se encontró el formulario de alta de usuarios.', 'err');
+    panel.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (!UI.um.kv) return toast('El alta desde la página necesita el almacenamiento compartido STATE configurado una sola vez para PM Hub. No necesitas crear variables por usuario.', 'err');
+    setTimeout(() => $('#um_user')?.focus(), 250);
+  },
+  aiPanelToggle: () => {
+    UI.aiPanelCollapsed = !UI.aiPanelCollapsed;
+    try { localStorage.setItem('pm_ai_panel_collapsed_v1', JSON.stringify(UI.aiPanelCollapsed)); } catch {}
+    render();
+  },
+  slackChannelFocus: () => { if (!UI.slackView.detail) return; UI.route = { v: UI.slackView.origin === 'slackSearch' ? 'slackSearch' : 'slack', id: 'all' }; render(); },
+  slackDetailTab: d => {
+    UI.slackView.detailTab = d.tab === 'members' ? 'members' : 'activity';
+    render();
+  },
+  historyDelete: d => {
+    if (!isAdmin()) return toast('Solo el administrador principal puede eliminar entradas del historial.', 'err');
+    const t = T_(d.tid);
+    if (!t) return toast('No se encontró el ticket.', 'err');
+    const source = d.source === 'log' ? 'log' : 'ticket';
+    const id = String(d.hid || '');
+    const at = Number(d.hat || 0);
+    if (!confirm('¿Eliminar esta entrada del historial? Esta acción quedará registrada en la auditoría administrativa.')) return;
+    let removed = false, detail = '';
+    if (source === 'ticket') {
+      const old = Array.isArray(t.audit) ? t.audit : [];
+      const next = old.filter(x => {
+        const match = id ? String(x.id || '') === id : Number(x.at || 0) === at;
+        if (match && !removed) { removed = true; detail = `${x.action || 'Cambio'} · ${x.detail || ''}`; return false; }
+        return true;
+      });
+      t.audit = next;
+    } else {
+      const old = Array.isArray(S.log) ? S.log : [];
+      S.log = old.filter(x => {
+        const match = String(x.tid || '') === String(t.id) && (id ? String(x.id || '') === id : Number(x.at || 0) === at);
+        if (match && !removed) { removed = true; detail = x.txt || 'Actividad'; return false; }
+        return true;
+      });
+    }
+    if (!removed) return toast('La entrada ya no existe o fue actualizada.', 'err');
+    auditAdmin('Eliminó una entrada del historial del ticket', `#${t.id} · ${detail}`);
+    save(500, 'ticket');
+    render();
+    toast('Entrada retirada. La eliminación quedó registrada en auditoría administrativa.');
+  },
+  ganttScope: d => {
+    if (!isAdmin()) return;
+    UI.globalGanttScope = d.mode === 'user' ? 'user' : 'all';
+    if (!UI.globalGanttTargetUser) UI.globalGanttTargetUser = meName();
+    go('gantt');
+  }
+});
+
 const CH = {
   aiMenuAct: el => { UI.aiMenu.acts[el.dataset.k] = el.checked; openAiMenu(); },
   aiMenuScope: el => { UI.aiMenu.scope = el.value; openAiMenu(); },
@@ -4172,7 +4251,7 @@ Object.assign(ACT, {
   slackTab: d => { const next = d.tab === 'detail' && UI.slackView.detail ? 'detail' : 'channels'; UI.slackView.tab = next; render(); },
   slackChannelOpen: async d => {
     const c=C.channels.find(x=>String(x.id)===String(d.id)); if(!c) return toast('No se encontró el canal. Actualiza la lista de Slack.','err');
-    UI.slackView.selected=c.id;UI.slackView.loading=true;UI.slackView.detail=null;UI.slackView.tab='detail';render();
+    UI.slackView.origin=UI.route.v;UI.slackView.selected=c.id;UI.slackView.loading=true;UI.slackView.detail=null;UI.slackView.tab='detail';UI.slackView.detailTab='activity';render();
     try{const j=await api('/slack/history?channel='+encodeURIComponent(c.id)+'&limit=100');if(j.missing)throw new Error('El bot no puede leer este canal. Comprueba que esté agregado al canal.');UI.slackView.detail={channel:c,messages:j.messages||[],users:j.users||{},members:j.members||[]};}
     catch(e){toast('No se pudo abrir el canal: '+e.message,'err');UI.slackView.selected='';UI.slackView.detail=null;UI.slackView.tab='channels';}
     UI.slackView.loading=false;render();
@@ -4256,7 +4335,7 @@ Object.assign(ACT, {
   globalPlanTemplateApply: () => globalPlanTemplateModal(),
   globalPlanTemplateConfirm: () => {
     if(!isAdmin())return;
-    const client=String($('#gpt_client')?.value||'').trim(), project=String($('#gpt_project')?.value||'').trim();
+    const client=String($('#gpt_client')?.value||'').trim(), project=String($('#gpt_project')?.value||'').trim(), assignedUser=String($('#gpt_assigned_user')?.value||'').trim();
     if(!client||!project)return toast('Completa cliente y proyecto para aplicar la plantilla.','err');
     const tpl=S.planTemplate||defaultPlanTemplate();
     const existing=new Set((S.globalPlan||[]).filter(x=>cmp(x.client)===cmp(client)&&cmp(x.project)===cmp(project)).map(x=>norm(x.title)));
@@ -4264,7 +4343,7 @@ Object.assign(ACT, {
     S.globalPlan=S.globalPlan||[];
     for(const phase of tpl.items||[]){
       if(existing.has(norm(phase.text)))continue;
-      S.globalPlan.push({id:uid(),title:phase.text,client,project,who:String(phase.who||'Project Manager (por definir)'),start:phase.start||'',end:phase.end||phase.start||'',area:phase.area||'Proyectos',kind:phase.kind||'tarea',status:phase.status||'Por iniciar',done:false,source:'template',order:S.globalPlan.length+1,templateId:tpl.id,createdAt:Date.now(),createdBy:meName(),updatedAt:Date.now(),updatedBy:meName()});
+      S.globalPlan.push({id:uid(),title:phase.text,client,project,who:String(phase.who||'Project Manager (por definir)'),assignedUser,start:phase.start||'',end:phase.end||phase.start||'',area:phase.area||'Proyectos',kind:phase.kind||'tarea',status:phase.status||'Por iniciar',done:false,source:'template',order:S.globalPlan.length+1,templateId:tpl.id,createdAt:Date.now(),createdBy:meName(),updatedAt:Date.now(),updatedBy:meName()});
       added++;
     }
     auditAdmin('Aplicó plantilla Gantt al proyecto',`${tpl.name} · ${project} · ${client} · ${added} fases`);
@@ -4368,6 +4447,7 @@ Object.assign(CH, {
 
 Object.assign(CH, {
   globalGanttMode: el => { UI.globalGanttMode=el.value==='manual'?'manual':'date';render(); },
+  globalGanttTargetUser: el => { UI.globalGanttTargetUser=String(el.value||meName());render(); },
   globalTicketItemField: el => {
     if(!canEditModule('gantt')&&!canEditModule('ticket'))return;
     const id=String(el.dataset.id||''), itemId=String(el.dataset.item||''), k=el.dataset.k;
