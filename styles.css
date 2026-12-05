@@ -1057,3 +1057,45 @@ table.tb tr.click:hover td{background:#f5f8fd}
 .slack-ticket-tabs button{font-size:12px;padding:10px 9px}
 @media(max-width:900px){.client-picker-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.pm-filter-pop-body{position:fixed;left:12px;right:12px;top:18%;max-height:60vh}}
 @media(max-width:560px){.client-picker-grid{grid-template-columns:1fr}.pm-global-filters{align-items:stretch}.pm-filter-pop{flex:1}.pm-filter-pop>summary{width:100%}.user-list-filters input{min-width:100%}}
+
+
+/* PM Hub · Equipo y accesos en subpáginas */
+.team-subnav{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 16px;padding:0 0 12px;border-bottom:1px solid var(--line)}
+.team-subnav .btn{display:inline-flex;align-items:center;gap:6px}
+.team-activity-card,.team-audit-card{margin-bottom:18px}
+.team-audit-card{display:grid;gap:8px}
+.team-audit-card .audit-mini{margin:0}
+
+/* PM Hub · Mis tickets */
+.my-ticket-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:0 0 20px}
+.my-ticket-summary>.card{display:flex;flex-direction:column;gap:4px;padding:15px 16px}
+.my-ticket-summary>.card>b{font-size:24px;line-height:1.15;color:var(--ink)}
+.my-ticket-summary>.card>span{font-size:12px;color:var(--muted)}
+.my-ticket-section{margin:20px 0 26px;min-width:0}
+.my-ticket-section>.section-head{align-items:flex-end;margin-bottom:10px}
+.my-ticket-section h2{font-size:17px;margin:0 0 3px}
+.my-tickets-table{min-width:900px}
+.my-tickets-table tbody tr{cursor:pointer}
+.my-tickets-table tbody tr:hover{background:#f7faff}
+.my-ticket-channel{display:inline-flex;align-items:center;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:4px 8px;border-radius:999px;background:#eef3fa;color:var(--ink);font-size:11px}
+.my-tickets-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(245px,1fr));gap:12px}
+.my-ticket-card{min-width:0;margin:0}
+.my-ticket-card h3{overflow-wrap:anywhere}
+.my-tickets-security-note{margin-top:14px;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:#fbfcfe}
+@media(max-width:640px){
+  .team-subnav{display:grid;grid-template-columns:1fr}
+  .team-subnav .btn{justify-content:flex-start}
+  .my-ticket-summary{grid-template-columns:1fr}
+  .my-tickets-grid{grid-template-columns:1fr}
+}
+
+
+/* PM Hub v5.4 · identidad visual del Status cliente sin monograma de relleno */
+.client-portal-head-copy{flex:1;min-width:0}
+.client-portal-head.no-logo .client-portal-head-copy{width:100%}
+.client-portal-head.has-logo{align-items:center}
+.client-portal-visual{flex:0 0 auto;display:flex;align-items:center;justify-content:center;max-width:180px;max-height:100px}
+.client-portal-logo{display:block;max-width:170px;max-height:92px;width:auto;height:auto;object-fit:contain;border-radius:8px}
+.client-portal-admin-tools{margin-top:12px}
+.client-portal-admin-tools .btn{font-size:11px}
+@media(max-width:800px){.client-portal-visual{max-width:100%;max-height:78px}.client-portal-logo{max-width:150px;max-height:70px}}
