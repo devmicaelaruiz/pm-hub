@@ -4,7 +4,7 @@
    Web estática (GitHub Pages) + proxy Cloudflare Worker (Zendesk, Slack, IA)
    ===================================================================== */
 
-const VERSION = 'v4.7 · Gestión integrada, KPI históricos y permisos';
+const VERSION = 'v4.8 · Slack manual, Gantt por usuario y accesos ampliados';
 const DEFAULT_WORKER_URL = String((window.PM_HUB_CONFIG && window.PM_HUB_CONFIG.workerUrl) || '').trim().replace(/\/+$/, '');
 
 /* ---------- utilidades ---------- */
@@ -42,6 +42,10 @@ const initials = n => String(n || '?').split(/\s+/).slice(0, 2).map(x => x[0]).j
 /* ---------- iconos ---------- */
 const ICONS = {
   chart: '<line x1="4" y1="20" x2="20" y2="20"/><rect x="5" y="11" width="4" height="7"/><rect x="10" y="6" width="4" height="12"/><rect x="15" y="13" width="4" height="5"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>',
   layout: '<rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/><rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/>',
   check: '<polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>',
   table: '<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/>',
@@ -122,6 +126,7 @@ function defaults() {
       areas: 'Tecnología, Operaciones, QA, Proyectos, Comercial, Cliente', provider: 'Inference Labs9',
     },
     customTicketStatuses: [],
+    slackNoTicket: [],
     globalPlan: [],
     kpiCatalog: defaultKpiCatalog(),
     kpiMeasurements: [], kpiSnapshots: [],
@@ -136,6 +141,7 @@ S.clientUpdates = Array.isArray(S.clientUpdates) ? S.clientUpdates : [];
 S.clientStatuses = Array.isArray(S.clientStatuses) ? S.clientStatuses : [];
 S.adminAudit = Array.isArray(S.adminAudit) ? S.adminAudit : [];
 S.customTicketStatuses = Array.isArray(S.customTicketStatuses) ? S.customTicketStatuses.filter(x => typeof x === 'string' && x.trim()) : [];
+S.slackNoTicket = Array.isArray(S.slackNoTicket) ? [...new Set(S.slackNoTicket.map(String))] : [];
 S.globalPlan = Array.isArray(S.globalPlan) ? S.globalPlan : [];
 S.kpiCatalog = Array.isArray(S.kpiCatalog) ? S.kpiCatalog : defaultKpiCatalog();
 S.kpiMeasurements = Array.isArray(S.kpiMeasurements) ? S.kpiMeasurements : [];
@@ -634,6 +640,15 @@ async function syncSlack(force = false) {
     const linked = Object.values(S.tickets).filter(t => t.slackId);
     UI.slackErr = C.channels.length ? '' : 'Slack respondió, pero no hay canales accesibles para esta cuenta. Comprueba que SLACK_TOKEN tenga los permisos necesarios y que el bot esté agregado a los canales privados.';
     await pool(linked, 2, refreshSlack);
+    if (UI.slackView.selected) {
+      const selected = C.channels.find(c => String(c.id) === String(UI.slackView.selected));
+      if (selected) {
+        try {
+          const detail = await api('/slack/history?channel=' + encodeURIComponent(selected.id) + '&limit=100');
+          UI.slackView.detail = { channel: selected, messages: detail.messages || [], users: detail.users || {}, members: detail.members || [] };
+        } catch (e) { UI.slackErr = 'No se pudo actualizar la actividad del canal: ' + e.message; }
+      }
+    }
     C.lastSlackSync = Date.now();
     setSync('', '');
   } catch (e) { UI.slackErr = e.message; setSync('', 'Slack: ' + e.message); }
@@ -662,10 +677,10 @@ async function refreshSlack(t) {
 }
 function canReadProjectData() { return ['dash','status','cal','owed','pending','daily','ticket','gantt','intake'].some(canViewModule); }
 function canReadSlackData() { return canViewModule('slack'); }
-function canSyncShared() { return ['dash','status','clientStatus','cal','owed','pending','daily','ticket','gantt','kpis','intake','meetings','templates','archive'].some(canViewModule); }
-async function syncAll() {
+function canSyncShared() { return ['dash','status','clientStatus','cal','owed','pending','daily','ticket','gantt','ganttUser','kpis','intake','meetings','templates','archive'].some(canViewModule); }
+async function syncAll(includeSlack = true) {
   if (canReadProjectData()) await syncZendesk();
-  if (canReadSlackData()) await syncSlack();
+  if (includeSlack && canReadSlackData()) await syncSlack(true);
   tick();
   if (canSyncShared()) setTimeout(syncShared, 500);
   // IA únicamente bajo demanda; no se programa ninguna ejecución automática.
@@ -674,7 +689,6 @@ let TM = {};
 function startTimers() {
   Object.values(TM).forEach(clearInterval);
   if (canReadProjectData()) TM.zd = setInterval(syncZendesk, Math.max(30, +S.settings.pollSec || 60) * 1000);
-  if (canReadSlackData()) TM.sl = setInterval(syncSlack, Math.max(60, +S.settings.slackPollSec || 120) * 1000);
   TM.tk = setInterval(tick, 60000);
   if (canSyncShared()) TM.sh = setInterval(() => syncShared(), 45000);
   // Sin temporizador de IA: cada consulta requiere una acción explícita.
@@ -1197,12 +1211,13 @@ const UI = {
   route: { v: 'dash', id: 'all' }, tabs: [], tab: {}, tpl: {}, extra: {}, busy: {}, sync: '', err: '', bell: false,
   fAll: { types: [], q: '', status: '', client: '', owner: '', slack: '', attention: false },
   cal: { y: new Date().getFullYear(), m: new Date().getMonth(), types: [], hitos: true, tareas: true, rem: false, area: '', who: '' },
-  st: { client: '', month: isoDay(new Date()).slice(0, 7), date: isoDay(new Date()), types: [], closed: false, edit: false }, slackView: { q: '', selected: '', detail: null, loading: false, tab: 'channels' }, slackSearch: { q: '' }, globalGanttSource: 'all', globalGanttClient: '*', clientStatusClient: '', gz: 1, nu: { user: '', pass: '' },
+  st: { client: '', month: isoDay(new Date()).slice(0, 7), date: isoDay(new Date()), types: [], closed: false, edit: false }, slackView: { q: '', selected: '', detail: null, loading: false, tab: 'channels', privacy: 'all' }, slackSearch: { q: '' }, globalGanttSource: 'all', globalGanttClient: '*', clientStatusClient: '', gz: 1, nu: { user: '', pass: '' },
   loginMsg: '', loginForm: { url: '', user: '' },
   daily: { scope: 'all' }, pend: { owner: '', type: '', overdue: false }, tplEdit: null, forceMeta: false,
   ticketAcl: {}, clientMeetings: { client: '' },
   globalGanttMode: 'date', kpiTab: 'dashboard', kpiPeriod: isoDay(new Date()).slice(0,7), kpiClient: '*',
   railCollapsed: !!loadJSON(RAIL_KEY, false),
+  navScroll: Math.max(0, Number(loadJSON('pm_hub_nav_scroll_v1', 0)) || 0),
 };
 
 function go(v, id) {
@@ -1212,10 +1227,9 @@ function go(v, id) {
   }
   UI.route = { v, id }; UI.bell = false;
   if (v === 'settings' || v === 'team') { loadMe(); if (isAdmin()) loadUsers(); }
-  if (v === 'slack' || v === 'slackSearch') { UI.slackView.tab = 'channels'; UI.slackView.selected = ''; UI.slackView.detail = null; UI.slackView.loading = true; UI.slackErr = ''; }
+  if (v === 'slack' || v === 'slackSearch') { UI.slackView.tab = 'channels'; UI.slackView.selected = ''; UI.slackView.detail = null; UI.slackView.loading = false; UI.slackErr = ''; }
   if (v === 'ticket' && !UI.tabs.includes(id)) UI.tabs.push(id);
   render();
-  if (v === 'slack' || v === 'slackSearch') syncSlack(true);
 }
 let pendingRender = false;
 function softRender() {
@@ -1239,11 +1253,11 @@ function render() {
   if (!session() || !(DEFAULT_WORKER_URL || S.settings.workerUrl)) { $('#app').innerHTML = loginHTML(); return; }
   const sc = $('.view') ? $('.view').scrollTop : 0;
   const tb = $('.tk-body') ? $('.tk-body').scrollTop : 0;
-  const navScroll = $('.nav-scroll') ? $('.nav-scroll').scrollTop : 0;
+  const navScroll = $('.nav-scroll') ? $('.nav-scroll').scrollTop : (UI.navScroll || 0);
   $('#app').innerHTML = railHTML() + `<div class="main">${tabsHTML()}<div class="view">${viewHTML()}</div></div>` + (UI.bell ? bellHTML() : '');
   const v = $('.view'); if (v) v.scrollTop = sc;
   const b = $('.tk-body'); if (b) b.scrollTop = tb;
-  const nav = $('.nav-scroll'); if (nav) nav.scrollTop = navScroll;
+  const nav = $('.nav-scroll'); if (nav) { nav.scrollTop = navScroll; UI.navScroll = navScroll; }
   const g = $('.gantt'); if (g && g.dataset.today && !g.dataset.done) { g.dataset.done = 1; g.scrollLeft = Math.max(0, +g.dataset.today - 420); }
   updateBell();
 }
@@ -1259,6 +1273,7 @@ function railHTML() {
     { v: 'slack', icon: 'hash', label: 'Slack · Canales sin ticket', group: 'COLABORACIÓN' },
     { v: 'portfolio', icon: 'refresh', label: 'Proyectos y sincronización', group: 'GESTIÓN' },
     { v: 'gantt', icon: 'chart', label: 'Gantt general', group: 'PLANIFICACIÓN' },
+    { v: 'ganttUser', icon: 'user', label: 'Gantt por usuario', group: 'PLANIFICACIÓN' },
     { v: 'tickets', icon: 'file', label: 'Tickets', group: 'SEGUIMIENTO' },
     { v: 'kpis', icon: 'chart', label: 'KPIs e indicadores', group: 'DIRECCIÓN' },
     { v: 'intake', icon: 'spark', label: 'Evaluación de requerimientos', group: 'DIRECCIÓN' },
@@ -1482,8 +1497,21 @@ function globalPlanTemplateModal() {
     <div class="row sp"><button class="btn" data-act="closeModal">Cancelar</button><button class="btn pri" data-act="globalPlanTemplateConfirm">Aplicar ${S.planTemplate.items.length} fases</button></div>`);
 }
 
-function globalGanttView() {
-  const allRaw = globalGanttItems();
+function ganttUserRecord(userName = meName()) {
+  const all = [...(UI.um.users || []), ...((C.me && C.me.users) || [])];
+  return all.find(u => norm(u.user) === norm(userName)) || (C.me && norm(C.me.user) === norm(userName) ? C.me : null) || {};
+}
+function ganttAssignedTo(item, userName = meName()) {
+  const u = ganttUserRecord(userName);
+  const aliases = [userName, prettyUser(userName), u.displayName, String(u.displayName||'').split(/\\s+/)[0], u.email, u.slackUserId].filter(Boolean).map(cmp);
+  const assigned = [item.assignedUser, item.who, item.assignee, item.owner, item.responsible].filter(Boolean).map(cmp);
+  return assigned.some(x => aliases.includes(x));
+}
+function globalGanttUserView() {
+  return globalGanttView('user', meName());
+}
+function globalGanttView(scope = 'all', targetUser = '') {
+  const allRaw = globalGanttItems().filter(x => scope !== 'user' || ganttAssignedTo(x, targetUser));
   const mode = UI.globalGanttMode || 'date';
   const srcFilter = UI.globalGanttSource || 'all';
   const clientFilter = UI.globalGanttClient || '*';
@@ -1493,8 +1521,8 @@ function globalGanttView() {
   const unscheduled = sorted.length - scheduled.length;
   const rows = sorted.map((p,i)=>{
     const state = p.status || (p.done ? 'Completado' : p.start&&p.end ? itemState(p) : 'Por iniciar');
-    const global = !!p.global;
-    const editableTicket = !global && !!p.recordId && (canEditModule('gantt') || canEditModule('ticket'));
+    const global = !!p.global && scope !== 'user';
+    const editableTicket = scope !== 'user' && !global && !!p.recordId && (canEditModule('gantt') || canEditModule('ticket'));
     const source = p.sourceLabel || p.src || 'PM Hub';
     const link = p.ticketId && S.tickets[p.ticketId] ? `<a href="#" data-act="openTicket" data-id="${esc(p.ticketId)}">#${esc(p.ticketId)} · ${esc(trunc(p.project,36))}</a>` : esc(p.project || p.client || '—');
     return `<tr class="${p.done?'done':''}">
@@ -1515,7 +1543,7 @@ function globalGanttView() {
   const clients = clientOptions().filter(clientOk);
   const ticketOpts = Object.values(S.tickets).filter(t=>showTicket(t)&&clientOk(t.client)).map(t=>`<option value="${esc(t.id)}">#${esc(t.id)} · ${esc(t.client||'')} · ${esc(trunc(t.subject,45))}</option>`).join('');
   const channelOpts = (C.channels||[]).filter(c=>!c.archived).map(c=>`<option value="${esc(c.id)}" ${String(UI.ganttPrefillChannel||'')===String(c.id)?'selected':''}>#${esc(c.name)}</option>`).join('');
-  const add = canEditModule('gantt') ? `<div class="card global-gantt-add"><h3>Agregar actividad al Gantt general</h3><p class="muted sm">Consolida actividades de Zendesk, Slack, Status por cliente, reuniones y tareas independientes de PM Hub.</p>
+  const add = scope !== 'user' && canEditModule('gantt') ? `<div class="card global-gantt-add"><h3>Agregar actividad al Gantt general</h3><p class="muted sm">Consolida actividades de Zendesk, Slack, Status por cliente, reuniones y tareas independientes de PM Hub.</p>
     <div class="global-gantt-form">
       <label class="lb">Actividad<input id="gpl_title" placeholder="Nombre de la actividad"></label>
       <label class="lb">Cliente<select id="gpl_client"><option value="">Seleccionar cliente</option>${clients.map(c=>`<option>${esc(c)}</option>`).join('')}</select></label>
@@ -1524,7 +1552,7 @@ function globalGanttView() {
       <label class="lb">Canal Slack<select id="gpl_channel"><option value="">Sin canal</option>${channelOpts}</select></label>
       <label class="lb">Ticket relacionado<select id="gpl_ticket"><option value="">Sin ticket</option>${ticketOpts}</select></label>
       <label class="lb">Tipo<select id="gpl_kind"><option value="tarea">Tarea</option><option value="hito">Hito</option><option value="entregable">Entregable</option></select></label>
-      <label class="lb">Responsable<input id="gpl_who" placeholder="Responsable obligatorio"></label>
+      <label class="lb">Responsable<input id="gpl_who" placeholder="Nombre completo o usuario obligatorio"></label><label class="lb">Cuenta PM Hub asignada<select id="gpl_assigned_user"><option value="">Usar el responsable escrito</option>${[...(C.me&&C.me.users||[]),...(UI.um.users||[])].filter((u,i,a)=>a.findIndex(x=>x.user===u.user)===i).map(u=>`<option value="${esc(u.user)}">${esc(u.displayName||prettyUser(u.user))}</option>`).join('')}</select></label>
       <label class="lb">Área<input id="gpl_area" value="Proyectos"></label>
       <label class="lb">Fecha de inicio<input id="gpl_start" type="date"></label>
       <label class="lb">Fecha de cierre<input id="gpl_end" type="date"></label>
@@ -1533,11 +1561,13 @@ function globalGanttView() {
   const sourceOpts = [['all','Todos los orígenes'],['zendesk','Zendesk'],['slack','Slack'],['status','Status por cliente'],['reunión','Reunión'],['plantilla','Plantilla'],['manual','Manual / PM Hub']];
   const sourceSelect = `<select data-ch="globalGanttSource">${sourceOpts.map(([v,l])=>`<option value="${v}" ${srcFilter===v?'selected':''}>${l}</option>`).join('')}</select>`;
   const clientSelect = `<select data-ch="globalGanttClient"><option value="*" ${clientFilter==='*'?'selected':''}>Todos los clientes</option>${clientOptions().map(c=>`<option value="${esc(c)}" ${cmp(c)===cmp(clientFilter)?'selected':''}>${esc(c)}</option>`).join('')}</select>`;
-  const templateControls = isAdmin() ? (S.planTemplate ? `<button class="btn" data-act="globalPlanTemplateApply">${ic('list',14)} Aplicar plantilla</button><button class="btn" data-act="planTemplateEdit">${ic('edit',14)} Editar plantilla</button>` : `<button class="btn" data-act="planTemplateRestore">${ic('refresh',14)} Restaurar plantilla predeterminada</button>`) : '';
-  return `<div class="page wide-page global-gantt-page"><div class="section-head"><div><h1>Gantt general</h1><p class="lead">Vista consolidada de Zendesk, Slack, Status por cliente, reuniones, plantillas y actividades independientes de PM Hub.</p></div><div class="row wrap">${templateControls}<label class="row sm">Orden <select data-ch="globalGanttMode"><option value="date" ${mode==='date'?'selected':''}>Fecha de inicio</option><option value="manual" ${mode==='manual'?'selected':''}>Orden manual</option></select></label>${canViewModule('kpis')?`<button class="btn" data-act="kpiGanttConfig">${ic('chart',14)} Configurar mediciones</button>`:''}</div></div>
+  const templateControls = scope !== 'user' && isAdmin() ? (S.planTemplate ? `<button class="btn" data-act="globalPlanTemplateApply">${ic('list',14)} Aplicar plantilla</button><button class="btn" data-act="planTemplateEdit">${ic('edit',14)} Editar plantilla</button>` : `<button class="btn" data-act="planTemplateRestore">${ic('refresh',14)} Restaurar plantilla predeterminada</button>`) : '';
+  const pageTitle = scope === 'user' ? 'Mi Gantt' : 'Gantt general';
+  const pageLead = scope === 'user' ? `Actividades asignadas a ${esc(ganttUserRecord(targetUser).displayName || prettyUser(targetUser))}. Esta vista solo muestra tus actividades y es de consulta.` : 'Vista consolidada de Zendesk, Slack, Status por cliente, reuniones, plantillas y actividades independientes de PM Hub.';
+  return `<div class="page wide-page global-gantt-page"><div class="section-head"><div><h1>${pageTitle}</h1><p class="lead">${pageLead}</p></div><div class="row wrap">${templateControls}<label class="row sm">Orden <select data-ch="globalGanttMode"><option value="date" ${mode==='date'?'selected':''}>Fecha de inicio</option><option value="manual" ${mode==='manual'?'selected':''}>Orden manual</option></select></label>${canViewModule('kpis')?`<button class="btn" data-act="kpiGanttConfig">${ic('chart',14)} Configurar mediciones</button>`:''}</div></div>
     <div class="global-gantt-filters"><label class="row sm">Origen ${sourceSelect}</label><label class="row sm">Cliente ${clientSelect}</label></div>
     <div class="global-gantt-summary"><div class="card"><b>${all.length}</b><span>Actividades consolidadas</span></div><div class="card"><b>${scheduled.length}</b><span>Con fechas</span></div><div class="card"><b>${unscheduled}</b><span>Sin fechas completas</span></div><div class="card"><b>${all.filter(x=>!x.done&&x.end&&x.end<isoDay(new Date())).length}</b><span>Vencidas</span></div></div>
-    ${scheduled.length ? ganttChart(scheduled.map(x=>({...x,area:`${x.client||'Sin cliente'} · ${x.area||'Sin área'}`})),{ganttOrderMode:mode}) : '<div class="empty">Todavía no hay actividades con fechas en este filtro. Aplica la plantilla o agrega actividades de cualquier origen.</div>'}
+    ${scheduled.length ? ganttChart(scheduled.map(x=>({...x,area:`${x.client||'Sin cliente'} · ${x.area||'Sin área'}`})),{ganttOrderMode:mode}) : `<div class="empty">${scope === 'user' ? 'No hay actividades asignadas a tu cuenta. Pide que en el responsable del Gantt se registre tu nombre de usuario o nombre completo.' : 'Todavía no hay actividades con fechas en este filtro. Aplica la plantilla o agrega actividades de cualquier origen.'}</div>`}
     ${add}
     <div class="sec"><div class="row sp wrap"><h3>Actividades consolidadas (${all.length})</h3><span class="muted sm">Las actividades de Zendesk se actualizan desde su ticket; las actividades globales, de Slack, Status y plantilla se editan aquí.</span></div>
       ${all.length?`<div class="table-scroll"><table class="tb global-gantt-table"><thead><tr><th>Hecho</th><th>Origen</th><th>Tipo</th><th>Actividad</th><th>Cliente</th><th>Proyecto / ticket</th><th>Área</th><th>Responsable</th><th>Inicio</th><th>Fecha de cierre</th><th>Estado</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`:'<div class="empty">No hay actividades registradas.</div>'}</div>
@@ -1740,6 +1770,7 @@ function viewBody() {
     case 'tickets': return ticketsView();
     case 'portfolio': return portfolioView();
     case 'gantt': return globalGanttView();
+    case 'ganttUser': return globalGanttUserView();
     case 'kpis': return kpiView();
     case 'intake': return intakeView();
     case 'meetings': return clientMeetingsView();
@@ -2206,7 +2237,7 @@ function settingsView() {
       ${chk('autoClose', 'Cerrar y archivar solos los tickets que ya terminaron: Zendesk resuelto/cerrado y canal de Slack archivado (sin IA, no gasta tokens)')}${chk('autoCloseSummary', 'Al cerrar solo, generar también el resumen final (sin IA). Si lo desmarcas, solo archiva')}<div style="width:220px">${inp('autoCloseMin', 'Esperar antes de archivar (minutos)', 'number', '0 = al instante. Da margen por si reabren el ticket.')}</div>
       ${inp('areas', 'Áreas del equipo (separadas por coma)', 'text', 'Aparecen al asignar área a hitos, entregables y tareas.')}${inp('provider', 'Nombre del proveedor (para el Status)', 'text', 'Sale en el encabezado del reporte de Status.')}
       <div class="muted sm" style="margin-top:10px">Formularios detectados: ${C.forms.length ? C.forms.map(f => `<span class="ztag">${esc(f.name)}</span>`).join(' ') : '—'}</div></div>
-    <div class="card" style="margin-bottom:16px"><h3>Frecuencia y alertas</h3><div class="row wrap" style="gap:18px;align-items:flex-start"><div style="width:180px">${inp('pollSec', 'Zendesk cada (seg)', 'number')}</div><div style="width:180px">${inp('slackPollSec', 'Slack cada (seg)', 'number')}</div><div style="width:180px">${inp('leadMin', 'Avisar antes (min)', 'number')}</div><div style="width:180px">${inp('staleDays', 'Seguimiento tras (días)', 'number', 'Sin respuesta del cliente')}</div><div style="width:180px">${inp('replyHours', 'Responder en (horas)', 'number', 'Cliente esperando')}</div><div style="width:180px">${inp('dailyTime', 'Update del día a las', 'time')}</div></div>
+    <div class="card" style="margin-bottom:16px"><h3>Frecuencia y alertas</h3><div class="row wrap" style="gap:18px;align-items:flex-start"><div style="width:180px">${inp('pollSec', 'Zendesk cada (seg)', 'number')}</div><div style="width:180px"><div class="muted sm">Slack: actualización manual al pulsar «Actualizar» en la barra superior.</div></div><div style="width:180px">${inp('leadMin', 'Avisar antes (min)', 'number')}</div><div style="width:180px">${inp('staleDays', 'Seguimiento tras (días)', 'number', 'Sin respuesta del cliente')}</div><div style="width:180px">${inp('replyHours', 'Responder en (horas)', 'number', 'Cliente esperando')}</div><div style="width:180px">${inp('dailyTime', 'Update del día a las', 'time')}</div></div>
       <div class="row" style="margin-top:12px"><button class="btn" data-act="askNotif">Activar avisos del navegador</button><span class="muted sm">Estado: ${'Notification' in window ? Notification.permission : 'no disponible'}. Los avisos funcionan mientras la pestaña esté abierta (fíjala).</span></div>${inp('myName', 'Tu nombre (firma de plantillas)')}</div>
     ${usersCard()}
     ${totalsCard()}
@@ -2442,50 +2473,83 @@ function slackChannelDetailHTML() {
   if (!selected) return `<div class="empty">Selecciona un canal para abrir su espacio de trabajo.</div>`;
   const members = detail.members || [];
   const messages = (detail.messages || []).slice(-100).reverse();
-  return `<section class="slack-channel-workspace">
+  const saved = (S.slackNoTicket || []).map(String).includes(String(selected.id));
+  return `<section class="slack-channel-workspace slack-channel-workspace-v48">
     <aside class="slack-channel-sidebar">
       <div class="slack-channel-symbol">#</div>
       <h2>#${esc(selected.name)}</h2>
       <span class="pill ${selected.private?'p-cliente':'p-grey'}">${selected.private?'Privado':'Público'}</span>
       <div class="slack-channel-meta"><span>${Number(selected.num_members||members.length)} integrantes</span><span>${selected.archived?'Archivado':'Activo'}</span><span>${selected.created?'Creado '+new Date(selected.created*1000).toLocaleDateString('es-PE'):'Canal Slack'}</span></div>
-      <div class="row wrap"><button class="btn sm" data-act="slackChannelRefresh" data-id="${esc(selected.id)}">${ic('refresh',13)} Actualizar</button><button class="btn sm pri" data-act="slackAddToGantt" data-id="${esc(selected.id)}">${ic('chart',13)} Agregar al Gantt</button></div>
       <h3>Integrantes (${members.length})</h3>
       <div class="slack-members">${members.map(m=>`<div class="slack-member"><span class="avatar">${esc(inits(m.name||m.id))}</span><span><b>${esc(m.name||m.id)}</b><small>${esc(m.email||'Sin correo disponible')}</small></span><span class="pill ${m.accountUser?'p-green':'p-grey'}">${m.accountUser?'PM Hub: '+esc(prettyUser(m.accountUser)):'Sin cuenta PM Hub'}</span></div>`).join('')||'<div class="muted">No se pudieron recuperar los integrantes.</div>'}</div>
     </aside>
     <main class="slack-channel-main">
-      <div class="slack-channel-main-head"><div><span class="muted xs">ESPACIO DE COLABORACIÓN</span><h2>#${esc(selected.name)}</h2><p class="muted sm">Actividad del canal, sin conexión obligatoria a Zendesk.</p></div><button class="btn" data-act="slackChannelClose">Volver a canales</button></div>
+      <div class="slack-channel-main-head"><div><span class="muted xs">ESPACIO DE COLABORACIÓN · SLACK</span><h2>#${esc(selected.name)}</h2><p class="muted sm">Actividad e integrantes del canal. Este espacio es independiente de los módulos de tickets.</p></div><button class="btn" data-act="slackChannelClose">Volver a canales</button></div>
+      <div class="slack-workspace-tabs"><span class="on">${ic('mail',14)} Actividad</span><span>${ic('users',14)} Involucrados (${members.length})</span></div>
       <div class="slack-messages">${messages.map(m=>`<article><div class="row sp"><b>${esc(detail.users?.[m.user]||m.user||'Slack')}</b><small>${esc(fmtSlackTS(m.ts))}</small></div><p>${esc(m.text||'')}</p></article>`).join('')||'<div class="muted">No hay mensajes disponibles.</div>'}</div>
     </main>
+    <aside class="slack-channel-actions">
+      <h3>Canal en PM Hub</h3>
+      <p class="muted sm">Este espacio de Slack es independiente. Puedes guardarlo en tu lista de canales sin ticket sin crear ni modificar registros externos.</p>
+      ${canEditModule('slack') ? (saved ? `<button class="btn danger block" data-act="slackChannelRemove" data-id="${esc(selected.id)}">${ic('x',14)} Quitar de Canales sin ticket</button>` : `<button class="btn pri block" data-act="slackChannelAdd" data-id="${esc(selected.id)}">${ic('plus',14)} Añadir a Canales sin ticket</button>`) : `<span class="pill p-grey">Solo consulta</span>`}
+      ${canViewModule('gantt') ? `<button class="btn block" data-act="slackAddToGantt" data-id="${esc(selected.id)}">${ic('chart',14)} Agregar al Gantt</button>` : ''}
+      <div class="notice-manual-ai">La lista se actualiza únicamente al pulsar «Actualizar» en la barra superior.</div>
+    </aside>
   </section>`;
 }
 function slackView() {
+  const savedIds = new Set((S.slackNoTicket || []).map(String));
   const linked = new Set(Object.values(S.tickets || {}).map(t=>String(t.slackId||'')).filter(Boolean));
   (C.channels || []).forEach(c => { if (c.linkedToZendesk) linked.add(String(c.id)); });
-  const channels = (C.channels || []).filter(c=>!linked.has(String(c.id)) && !c.archived).sort((a,b)=>a.name.localeCompare(b.name,'es'));
+  const channels = (C.channels || []).filter(c=>savedIds.has(String(c.id)) && !linked.has(String(c.id)) && !c.archived).sort((a,b)=>a.name.localeCompare(b.name,'es'));
   const q = norm(UI.slackView.q || '');
-  const visibleCount = channels.filter(c=>!q || norm(c.name + ' ' + c.id).includes(q)).length;
+  const privacy = UI.slackView.privacy || 'all';
+  const filtered = channels.filter(c => (!q || norm(c.name+' '+c.id).includes(q)) && (privacy==='all' || (privacy==='private' ? c.private : !c.private)));
   const selected = UI.slackView.detail && UI.slackView.detail.channel;
-  const body = selected || UI.slackView.loading ? slackChannelDetailHTML() : `<div class="slack-kpis"><div class="card"><b>${C.channels.filter(c=>!c.archived).length}</b><span>Canales activos accesibles</span></div><div class="card"><b>${linked.size}</b><span>Vinculados a Zendesk</span></div><div class="card"><b>${channels.length}</b><span>Sin ticket</span></div></div>
+  const body = selected || UI.slackView.loading ? slackChannelDetailHTML() : `<div class="slack-kpis"><div class="card"><b>${channels.length}</b><span>Canales añadidos</span></div><div class="card"><b>${channels.filter(c=>c.private).length}</b><span>Privados</span></div><div class="card"><b>${channels.filter(c=>!c.private).length}</b><span>Públicos</span></div></div>
     ${UI.slackErr ? `<div class="login-err">${esc(UI.slackErr)}</div>` : ''}
-    <div class="slack-list-toolbar"><input type="search" data-ch="slackSearch" value="${esc(UI.slackView.q)}" placeholder="Buscar entre canales sin ticket…" aria-label="Buscar canal sin ticket"><span class="muted sm" data-slack-count>${visibleCount} de ${channels.length} canal(es)</span></div>
-    <div class="slack-channel-grid">${channels.map(c=>`<article class="slack-channel-card" data-channel-name="${esc(norm(c.name + ' ' + c.id))}" ${q && !norm(c.name + ' ' + c.id).includes(q) ? 'hidden' : ''}><div class="row sp"><div class="slack-hash">#</div><span class="pill ${c.private?'p-cliente':'p-grey'}">${c.private?'Privado':'Público'}</span></div><h3>#${esc(c.name)}</h3><p class="muted sm">${Number(c.num_members||0)} integrante(s) · Activo</p><div class="row sp"><span class="muted xs">${c.created ? 'Creado ' + esc(new Date(c.created*1000).toLocaleDateString('es-PE')) : 'Canal Slack'}</span><button class="btn sm pri" data-act="slackChannelOpen" data-id="${esc(c.id)}">Abrir canal</button></div></article>`).join('') || (UI.slackView.loading ? `<div class="empty"><span class="spin">${ic('refresh',22)}</span><p>Cargando canales de Slack…</p></div>` : '<div class="empty">No hay canales sin ticket.</div>')}<div class="empty" data-slack-empty hidden>No hay canales que coincidan con la búsqueda.</div></div>
-    <p class="muted xs slack-access-note">Esta sección solo muestra canales no relacionados con tickets. El acceso depende de los permisos de la integración de Slack y de la membresía del bot en canales privados.</p>`;
-  return `<div class="page wide-page slack-unlinked-page"><div class="section-head"><div><h1>Slack · Canales sin ticket</h1><p class="lead">Espacios de trabajo de Slack que todavía no están relacionados con un ticket. Puedes consultar sus integrantes y actividad sin crear una conexión con Zendesk.</p></div><button class="btn" data-act="slackRefresh" ${UI.slackView.loading?'disabled':''}>${ic('refresh',14)} Actualizar canales</button></div>${body}</div>`;
+    <div class="slack-list-toolbar"><input type="search" data-ch="slackSearch" value="${esc(UI.slackView.q)}" placeholder="Filtrar canales añadidos…" aria-label="Filtrar canales añadidos">
+      <select data-ch="slackPrivacy" aria-label="Filtrar privacidad"><option value="all" ${privacy==='all'?'selected':''}>Todos los canales</option><option value="public" ${privacy==='public'?'selected':''}>Públicos</option><option value="private" ${privacy==='private'?'selected':''}>Privados</option></select>
+      <span class="muted sm" data-slack-count>${filtered.length} de ${channels.length} canal(es)</span></div>
+    <div class="slack-channel-grid">${filtered.map(c=>`<article class="slack-channel-card" data-channel-name="${esc(norm(c.name + ' ' + c.id))}"><div class="row sp"><div class="slack-hash">#</div><span class="pill ${c.private?'p-cliente':'p-grey'}">${c.private?'Privado':'Público'}</span></div><h3>#${esc(c.name)}</h3><p class="muted sm">${Number(c.num_members||0)} integrante(s) · Activo</p><div class="row sp"><span class="muted xs">${c.created ? 'Creado ' + esc(new Date(c.created*1000).toLocaleDateString('es-PE')) : 'Canal Slack'}</span><span class="row"><button class="btn sm pri" data-act="slackChannelOpen" data-id="${esc(c.id)}">Abrir espacio</button><button class="btn sm danger" data-act="slackChannelRemove" data-id="${esc(c.id)}" title="Quitar de la lista">${ic('x',13)}</button></span></div></article>`).join('') || (C.channels.length ? '<div class="empty">No has añadido canales todavía. Ve a «Slack - Buscar canales» y pulsa Añadir en los que quieras conservar aquí.</div>' : '<div class="empty">No hay canales cargados. Pulsa «Actualizar» en la barra superior para consultar Slack.</div>')}<div class="empty" data-slack-empty hidden>No hay canales que coincidan con los filtros.</div></div>
+    <p class="muted xs slack-access-note">Esta lista contiene exclusivamente los canales que añadiste manualmente y que no están vinculados a un ticket de Zendesk. No se crean tickets al añadir canales.</p>`;
+  return `<div class="page wide-page slack-unlinked-page"><div class="section-head"><div><h1>Slack · Canales sin ticket</h1><p class="lead">Tu lista de canales de Slack añadidos manualmente. Consulta su actividad e integrantes sin conexión obligatoria a Zendesk.</p></div></div>${body}</div>`;
 }
 function slackSearchView() {
-  const channels = (C.channels || []).filter(c=>!c.archived).slice().sort((a,b)=>a.name.localeCompare(b.name,'es'));
+  const linked = new Set(Object.values(S.tickets || {}).map(t=>String(t.slackId||'')).filter(Boolean));
+  (C.channels || []).forEach(c => { if (c.linkedToZendesk) linked.add(String(c.id)); });
+  const channels = (C.channels || []).filter(c=>!c.archived && !linked.has(String(c.id))).slice().sort((a,b)=>a.name.localeCompare(b.name,'es'));
   const q = norm(UI.slackSearch.q || '');
   const visible = channels.filter(c=>!q || norm(c.name+' '+c.id).includes(q));
+  const savedIds = new Set((S.slackNoTicket || []).map(String));
   const selected = UI.slackView.detail && UI.slackView.detail.channel;
-  const cards = `<div class="slack-list-toolbar"><input type="search" data-ch="slackAllSearch" value="${esc(UI.slackSearch.q)}" placeholder="Buscar cualquier canal de Slack…" aria-label="Buscar todos los canales"><span class="muted sm" data-slack-all-count>${visible.length} de ${channels.length} canal(es)</span></div>
-    <div class="slack-channel-grid">${channels.map(c=>`<article class="slack-channel-card slack-all-channel-card" data-channel-name="${esc(norm(c.name+' '+c.id))}" ${q&&!norm(c.name+' '+c.id).includes(q)?'hidden':''}><div class="row sp"><div class="slack-hash">#</div><span class="pill ${c.private?'p-cliente':'p-grey'}">${c.private?'Privado':'Público'}</span></div><h3>#${esc(c.name)}</h3><p class="muted sm">${Number(c.num_members||0)} integrante(s) · ${c.archived?'Archivado':'Activo'}</p><div class="row sp"><span class="muted xs">${Object.values(S.tickets||{}).some(t=>String(t.slackId||'')===String(c.id))?'Vinculado a ticket':'Sin ticket vinculado'}</span><button class="btn sm pri" data-act="slackChannelOpen" data-id="${esc(c.id)}">Abrir canal</button></div></article>`).join('')||'<div class="empty">No hay canales accesibles.</div>'}<div class="empty" data-slack-all-empty hidden>No hay canales que coincidan con la búsqueda.</div></div>`;
-  return `<div class="page wide-page slack-search-page"><div class="section-head"><div><h1>Slack · Buscar canales</h1><p class="lead">Busca en todos los canales accesibles de Slack, estén o no vinculados a Zendesk. Abre un canal para revisar integrantes y actividad.</p></div><button class="btn" data-act="slackRefresh" ${UI.slackView.loading?'disabled':''}>${ic('refresh',14)} Actualizar canales</button></div>
+  const cards = `<div class="slack-list-toolbar"><input type="search" data-ch="slackAllSearch" value="${esc(UI.slackSearch.q)}" placeholder="Buscar en canales de Slack sin ticket Zendesk…" aria-label="Buscar canales de Slack"><span class="muted sm" data-slack-all-count>${visible.length} de ${channels.length} canal(es)</span></div>
+    <div class="slack-channel-grid">${visible.map(c=>`<article class="slack-channel-card slack-all-channel-card" data-channel-name="${esc(norm(c.name+' '+c.id))}"><div class="row sp"><div class="slack-hash">#</div><span class="pill ${c.private?'p-cliente':'p-grey'}">${c.private?'Privado':'Público'}</span></div><h3>#${esc(c.name)}</h3><p class="muted sm">${Number(c.num_members||0)} integrante(s) · Activo</p><div class="row sp"><span class="muted xs">${c.created ? 'Creado '+new Date(c.created*1000).toLocaleDateString('es-PE') : 'Canal Slack'}</span><span class="row">${canEditModule('slack') ? (savedIds.has(String(c.id)) ? `<span class="pill p-green">Añadido</span>` : `<button class="btn sm pri" data-act="slackChannelAdd" data-id="${esc(c.id)}">${ic('plus',13)} Añadir</button>`) : `<span class="pill p-grey">Solo consulta</span>`}<button class="btn sm" data-act="slackChannelOpen" data-id="${esc(c.id)}">Abrir espacio</button></span></div></article>`).join('')||'<div class="empty">No hay canales de Slack sin ticket de Zendesk en los datos cargados.</div>'}<div class="empty" data-slack-all-empty hidden>No hay canales que coincidan con la búsqueda.</div></div>`;
+  return `<div class="page wide-page slack-search-page"><div class="section-head"><div><h1>${ic('search',20)} Slack - Buscar canales</h1><p class="lead">Todos los canales accesibles de Slack que todavía no están relacionados con tickets de Zendesk. Añade los que quieras conservar en «Slack · Canales sin ticket».</p></div></div>
     ${UI.slackErr?`<div class="login-err">${esc(UI.slackErr)}</div>`:''}
-    <div class="slack-kpis"><div class="card"><b>${channels.length}</b><span>Canales activos</span></div><div class="card"><b>${channels.filter(c=>c.private).length}</b><span>Privados</span></div><div class="card"><b>${channels.filter(c=>!c.private).length}</b><span>Públicos</span></div></div>
-    ${selected||UI.slackView.loading?slackChannelDetailHTML():cards}
+    <div class="slack-kpis"><div class="card"><b>${channels.length}</b><span>Canales sin ticket Zendesk</span></div><div class="card"><b>${channels.filter(c=>c.private).length}</b><span>Privados</span></div><div class="card"><b>${channels.filter(c=>!c.private).length}</b><span>Públicos</span></div></div>
+    ${selected?slackChannelDetailHTML():(C.channels.length?cards:'<div class="empty">Todavía no hay canales cargados. Pulsa «Actualizar» en la barra superior para consultar todos los canales accesibles de Slack.</div>')}
   </div>`;
 }
 function fmtSlackTS(ts) { const n = Number(ts); return Number.isFinite(n) && n > 0 ? new Date(n*1000).toLocaleString('es-PE') : ''; }
+function toggleSlackNoTicket(channelId, add = true) {
+  if (!canEditModule('slack')) return toast('No tienes permiso para administrar la lista de canales Slack.', 'err');
+  const id = String(channelId || '');
+  const channel = (C.channels || []).find(c => String(c.id) === id);
+  if (!id || !channel) return toast('No se encontró el canal. Pulsa «Actualizar» arriba y vuelve a intentarlo.', 'err');
+  if (Object.values(S.tickets || {}).some(t => String(t.slackId || '') === id) || channel.linkedToZendesk) {
+    return toast('Este canal ya está vinculado a un ticket de Zendesk y no puede añadirse a la lista de canales sin ticket.', 'err');
+  }
+  const current = new Set((S.slackNoTicket || []).map(String));
+  if (add) current.add(id); else current.delete(id);
+  S.slackNoTicket = [...current];
+  S.log = (S.log || []).concat({ id: uid(), at: Date.now(), by: meName(), txt: `${add ? 'Añadió' : 'Quitó'} el canal #${channel.name} de Slack · Canales sin ticket` }).slice(-200);
+  auditAdmin(add ? 'Añadió canal Slack sin ticket' : 'Quitó canal Slack sin ticket', `#${channel.name}`);
+  save(700);
+  render();
+  toast(add ? `#${channel.name} añadido a Canales sin ticket.` : `#${channel.name} retirado de Canales sin ticket.`);
+}
+
 function slackLinkTicketModal(channelId) {
   if (!isAdmin()) return toast('Solo el administrador puede vincular canales.', 'err');
   const c = C.channels.find(x=>x.id===channelId); if (!c) return;
@@ -2771,6 +2835,7 @@ const PM_MODULES = [
   { id: 'daily', label: 'Update del día', group: 'Seguimiento' },
   { id: 'ticket', label: 'Detalle de tickets', group: 'Seguimiento' },
   { id: 'gantt', label: 'Gantt general', group: 'Planificación' },
+  { id: 'ganttUser', label: 'Gantt por usuario', group: 'Planificación' },
   { id: 'kpis', label: 'KPIs e indicadores', group: 'Dirección' },
   { id: 'intake', label: 'Evaluación de requerimientos', group: 'Dirección' },
   { id: 'meetings', label: 'Reuniones de clientes', group: 'Colaboración' },
@@ -2817,12 +2882,14 @@ function canViewModule(id) {
   if (isAdmin()) return true;
   if (['intake','settings','team'].includes(id)) return false;
   const p = currentPermissions();
+  if (id === 'ganttUser' && (!p.modules || !p.modules.ganttUser)) return !!(p.modules && p.modules.gantt && p.modules.gantt.view);
   return !!(p.modules && p.modules[id] && p.modules[id].view);
 }
 function canEditModule(id) {
   if (isAdmin()) return true;
   if (role() === 'lector') return false;
   const p = currentPermissions();
+  if (id === 'ganttUser' && (!p.modules || !p.modules.ganttUser)) return false;
   return !!(p.modules && p.modules[id] && p.modules[id].view && p.modules[id].edit);
 }
 const canEdit = () => canEditModule(moduleForRoute());
@@ -2840,7 +2907,7 @@ const clientOk = c => isAdmin() || (!!cmp(c) && myClients().some(a => cmp(a) ===
 const scopeTxt = c => c === '*' ? 'Todos los clientes' : (!Array.isArray(c) || !c.length ? 'Sin clientes asignados' : (c.length <= 2 ? c.join(', ') : `${c.length} clientes`));
 
 const VIEW_ACT = new Set(['clientUpdateEdit','clientStatusSave','slackTab','slackRefresh','dfClear','noop','doLogin','logout','nav','bell','alertGo','alertsRead','openTicket','closeTab','calNav','calType','calDay','calWho','calClear','selectDash','toggleFolder','dfType','ttab','closeTab','closeModal','refresh','refreshOne','copyEl','dailyCopy','dailyCopyHTML','archCopy','archDl','stType','stCopy','stPrint','gz','viewLevel','viewEdit','pendF','tplSel','tplRegen','tplMail','testConn','askNotif','exportData','syncNow','briefClose','copyCred','owedF','owedCopy','owedCopyBy','reqExport','downloadMeetingAudio','clientMeetingsGo','toggleRail','portfolioSelectAll','portfolioClearSelection','portfolioOpenProject','slackChannelOpen','slackChannelClose','kpiTab','kpiGanttConfig']);
-const VIEW_CH = new Set(['dfilter','calSel','calOpt','stSel','stChk','pendOver','dailyScope','viewLevel','viewCol','viewKpi','viewHide','tplPick','tplText','extra','owedSel','clientMeetingsSel','portfolioToggleProject','portfolioSearch','portfolioViewMode','portfolioAiMode','slackSearch','clientStatusSel','globalGanttMode','kpiPeriod','kpiClient']);
+const VIEW_CH = new Set(['dfilter','calSel','calOpt','stSel','stChk','pendOver','dailyScope','viewLevel','viewCol','viewKpi','viewHide','tplPick','tplText','extra','owedSel','clientMeetingsSel','portfolioToggleProject','portfolioSearch','portfolioViewMode','portfolioAiMode','slackSearch','slackPrivacy','clientStatusSel','globalGanttMode','kpiPeriod','kpiClient']);
 const AI_ACT = new Set(['triageEval','transcribeSaved','aiMenu','aiRun','aiStop','analyze','techRead','repAI','owedAI','owedBatch','aiBatch','stAI','briefAI','dailyAI','tplPolish','summarize','finalAI','aiModels','portfolioAI']);
 function roGuard(kind, name, el) {
   // El inicio de sesión debe poder ejecutarse antes de que exista una sesión o permisos de módulos.
@@ -2868,8 +2935,8 @@ function roGuard(kind, name, el) {
 }
 /* perfiles listos para asignar; el modo personalizado permite definir cada permiso */
 const PROFILE_MAP = {
-  pm: { label: 'Project Manager · coordinación y seguimiento', role: 'editor', roleName: 'Project Manager', all: false, permissions: makePermissions(['dash','status','slack','cal','owed','pending','daily','ticket','gantt','kpis','intake','meetings','templates','archive'], ['dash','status','cal','owed','pending','daily','ticket','gantt','kpis','intake','meetings'], []) },
-  dev: { label: 'Tecnología · ejecución y asignación técnica', role: 'editor', roleName: 'Tecnología', all: false, permissions: makePermissions(['status','slack','cal','pending','daily','ticket','gantt','kpis','meetings'], ['cal','pending','daily','ticket','gantt','meetings'], []) },
+  pm: { label: 'Project Manager · coordinación y seguimiento', role: 'editor', roleName: 'Project Manager', all: false, permissions: makePermissions(['dash','status','slack','cal','owed','pending','daily','ticket','gantt','ganttUser','kpis','intake','meetings','templates','archive'], ['dash','status','cal','owed','pending','daily','ticket','gantt','kpis','intake','meetings'], []) },
+  dev: { label: 'Tecnología · ejecución y asignación técnica', role: 'editor', roleName: 'Tecnología', all: false, permissions: makePermissions(['status','slack','cal','pending','daily','ticket','gantt','ganttUser','kpis','meetings'], ['cal','pending','daily','ticket','gantt','meetings'], []) },
   custom: { label: 'Otra área · permisos personalizados', role: 'editor', roleName: 'Rol personalizado', all: false, permissions: makePermissions([], [], []) },
   client: { label: 'Cliente · consulta de Status publicado', role: 'lector', roleName: 'Cliente', all: false, permissions: makePermissions(['clientStatus'], [], []) },
 };
@@ -2911,9 +2978,9 @@ function clientOptions() {
   return [...set].filter(Boolean).sort((a, b) => a.localeCompare(b));
 }
 function clientPicker(sel, ch) {
-  const opts = clientOptions();
-  if (!opts.length) return '<div class="muted sm" style="margin-top:8px">Aún no hay clientes cargados: pulsa «Actualizar» para traerlos de Zendesk y vuelve.</div>';
-  return `<div class="muted sm" style="margin:10px 0 4px">Marca los clientes que podrá ver (${sel.length} elegido(s)):</div><div class="vgrid">${opts.map(c => `<label class="row"><input type="checkbox" data-ch="${ch}" data-c="${esc(c)}" ${sel.some(x => cmp(x) === cmp(c)) ? 'checked' : ''}> ${esc(c)}</label>`).join('')}</div>`;
+  const opts = [...new Set([...clientOptions(), ...(Array.isArray(sel) ? sel : [])])].sort((a,b)=>a.localeCompare(b,'es'));
+  return `${opts.length ? `<div class="muted sm" style="margin:10px 0 4px">Marca los clientes que podrá ver (${sel.length} elegido(s)):</div><div class="vgrid">${opts.map(c => `<label class="row"><input type="checkbox" data-ch="${ch}" data-c="${esc(c)}" ${sel.some(x => cmp(x) === cmp(c)) ? 'checked' : ''}> ${esc(c)}</label>`).join('')}</div>` : '<div class="muted sm" style="margin-top:8px">Todavía no hay clientes cargados. Puedes escribir el nombre del cliente y agregarlo manualmente.</div>'}
+    <div class="row wrap" style="margin-top:10px"><input type="text" id="${ch}_custom_client" placeholder="Agregar cliente manualmente" style="max-width:280px"><button type="button" class="btn sm" data-act="clientCustomAdd" data-target="${ch}">${ic('plus',13)} Agregar cliente</button></div>`;
 }
 /* si el administrador reduce mis clientes, lo que ya no puedo ver se quita de este navegador */
 function purgeForbidden() {
@@ -2929,7 +2996,7 @@ function purgeForbidden() {
 }
 
 /* ---------- equipo, presencia y usuarios ---------- */
-UI.um = { users: [], kv: true, loaded: false, cred: null, err: '', draft: { user: '', email: '', profile: 'pm', clients: [], role: 'editor', roleName: 'Project Manager', permissions: profDef('pm').permissions, allClients: false, slackUserId: '' }, edit: null };
+UI.um = { users: [], kv: true, loaded: false, cred: null, err: '', draft: { user: '', displayName: '', email: '', profile: 'pm', clients: [], role: 'editor', roleName: 'Project Manager', permissions: profDef('pm').permissions, allClients: false, slackUserId: '' }, edit: null };
 async function loadMe() {
   try {
     const j = await api('/me'); C.me = j;
@@ -2949,7 +3016,7 @@ async function loadMe() {
 }
 async function loadUsers() {
   try { const j = await api('/users'); UI.um.users = j.users || []; UI.um.kv = j.kv !== false; UI.um.loaded = true; UI.um.err = ''; }
-  catch (e) { UI.um.err = e.message; }
+  catch (e) { UI.um.err = e.message; UI.um.loaded = true; if (e.status === 501 || /KV|almacenamiento compartido/i.test(e.message)) UI.um.kv = false; }
   if (UI.route.v === 'settings' || UI.route.v === 'team') softRender();
 }
 const seenTxt = ts => !ts ? 'nunca' : (Date.now() - ts < 6 * 60000 ? '<span class="online"></span>conectado' : ago(ts));
@@ -2957,6 +3024,7 @@ function accessModal() {
   const e = UI.um.edit, pf = profDef(e.profile), custom = e.profile === 'custom', allClients = false;
   openModal(`<div class="row sp"><div><h2>Roles y permisos de ${esc(prettyUser(e.user))}</h2><p class="muted sm">Define módulos, clientes y pertenencia al equipo de Slack. La IA solo está disponible para el administrador principal.</p></div><button class="btn" data-act="closeModal">Cerrar</button></div>
     <label class="lb">Perfil de acceso</label><select data-ch="umEdit" data-k="profile">${PROFILES.filter(p => p[0] !== 'admin').map(p => `<option value="${p[0]}" ${p[0] === e.profile ? 'selected' : ''}>${p[1]}</option>`).join('')}</select>
+    <label class="lb">Nombre completo</label><input type="text" data-ch="umEdit" data-k="displayName" value="${esc(e.displayName || '')}" placeholder="Ej. María Pérez">
     <label class="lb">Correo de la cuenta <span class="muted sm">(debe coincidir con Slack para vinculación automática)</span></label><input type="email" data-ch="umEdit" data-k="email" value="${esc(e.email || '')}" placeholder="nombre@empresa.com"><label class="lb">Slack User ID <span class="muted sm">(opcional, ej. U012ABCDEF)</span></label><input type="text" data-ch="umEdit" data-k="slackUserId" value="${esc(e.slackUserId || '')}" placeholder="U…">
     ${custom ? `<label class="lb">Nombre del rol</label><input type="text" data-ch="umEdit" data-k="roleName" value="${esc(e.roleName || 'Rol personalizado')}" placeholder="Ej. Analista de proyectos">
       <label class="lb">Tipo de usuario</label><select data-ch="umEdit" data-k="baseRole"><option value="editor" ${e.role !== 'lector' ? 'selected' : ''}>Colaborador · puede editar módulos habilitados</option><option value="lector" ${e.role === 'lector' ? 'selected' : ''}>Consulta · solo lectura</option></select>
@@ -2968,11 +3036,11 @@ function accessModal() {
 function usersCard() {
   if (!canViewModule('team')) return '';
   const list = (isAdmin() && UI.um.loaded ? UI.um.users : (C.me && C.me.users) || []);
-  const kvOk = UI.um.kv === true || !!(C.health && C.health.kv === true);
+  const kvOk = UI.um.loaded ? UI.um.kv === true : !!(C.health && C.health.kv === true);
   const rows = list.map(u => {
     const edit = isAdmin() && !u.owner && u.user !== meName(), label = u.roleName || ROLE_LABEL[u.role] || u.role;
     const access = u.permissions && u.permissions.modules ? PM_MODULES.filter(m=>u.permissions.modules[m.id]?.view).map(m=>m.label).join(', ') || 'Sin módulos' : (u.clients === '*' ? 'Todos los clientes' : scopeTxt(u.clients));
-    return `<tr><td><b>${esc(prettyUser(u.user))}</b> <span class="muted sm">${esc(u.user)}</span><div class="muted xs">${esc(u.email||'Sin correo registrado')}</div>${u.user === meName() ? ' <span class="pill p-green">tú</span>' : ''}</td>
+    return `<tr><td><b>${esc(u.displayName || prettyUser(u.user))}</b> <span class="muted sm">${esc(u.user)}</span><div class="muted xs">${esc(u.email||'Sin correo registrado')}</div>${u.user === meName() ? ' <span class="pill p-green">tú</span>' : ''}</td>
       <td><span class="pill ${u.role === 'admin' ? 'p-inference' : u.role === 'lector' ? 'p-grey' : 'p-green'}">${esc(label)}</span><div class="muted sm">${ROLE_LABEL[u.role] || u.role}</div>${u.active===false?'<span class="pill p-red">Desactivado</span>':'<span class="pill p-green">Activo</span>'}</td>
       <td class="sm" title="${esc(Array.isArray(u.clients) ? u.clients.join(', ') : '')}">${esc(access)}</td>
       <td class="sm">${u.owner || u.user === (C.me && C.me.user) && C.me.owner ? '<span class="pill p-inference">Administrador</span>' : '<span class="pill p-red">Sin IA</span>'}</td>
@@ -2984,17 +3052,18 @@ function usersCard() {
   const create = isAdmin() ? (kvOk ? `<div class="aibox create-user" style="margin-top:12px"><h4>Crear acceso para un integrante</h4>
       <div class="create-user-grid"><label class="lb">Usuario<input type="text" id="um_user" data-ch="umDraft" data-k="user" placeholder="Ej. maria.perez" value="${esc(d.user)}"></label>
       <label class="lb">Perfil<select data-ch="umDraft" data-k="profile">${PROFILES.filter(p => p[0] !== 'admin').map(p => `<option value="${p[0]}" ${p[0] === d.profile ? 'selected' : ''}>${p[1]}</option>`).join('')}</select></label></div>
+      <label class="lb">Nombre completo <input type="text" data-ch="umDraft" data-k="displayName" value="${esc(d.displayName || '')}" placeholder="Ej. María Pérez"></label>
       <label class="lb">Correo del integrante <span class="muted sm">(recomendado para vincularlo con Slack)</span><input type="email" data-ch="umDraft" data-k="email" value="${esc(d.email || '')}" placeholder="nombre@empresa.com"></label><label class="lb">Slack User ID <span class="muted sm">(opcional, ej. U012ABCDEF)</span><input type="text" data-ch="umDraft" data-k="slackUserId" value="${esc(d.slackUserId || '')}" placeholder="U…"></label>
       ${custom ? `<div class="create-user-grid"><label class="lb">Nombre del rol<input type="text" data-ch="umDraft" data-k="roleName" value="${esc(d.roleName || 'Rol personalizado')}" placeholder="Ej. Analista de proyectos"></label>
         <label class="lb">Tipo de usuario<select data-ch="umDraft" data-k="baseRole"><option value="editor" ${d.role !== 'lector' ? 'selected' : ''}>Colaborador · puede editar</option><option value="lector" ${d.role === 'lector' ? 'selected' : ''}>Consulta · solo lectura</option></select></label></div>
         ${permissionEditor(d.permissions, 'umPerm', d.role)}
         <div class="notice-manual-ai">El acceso global está reservado al administrador principal.</div>${clientPicker(d.clients, 'umClient')}` : (!pf.all ? clientPicker(d.clients, 'umClient') : '')}
-      <div class="row wrap" style="margin-top:14px;justify-content:space-between"><span class="muted sm">Se generará una contraseña segura automáticamente.</span><button class="btn pri" data-act="userCreate">${ic('plus', 14)} Crear usuario</button></div></div>` : '<div class="muted sm" style="margin-top:10px">Para crear y administrar cuentas desde la plataforma, el Worker debe tener el binding <code>STATE</code>. Las cuentas declaradas en variables también se pueden gestionar aquí mediante permisos sobrescritos.</div>') : '';
+      <div class="row wrap" style="margin-top:14px;justify-content:space-between"><span class="muted sm">Se generará una contraseña segura automáticamente. Completa un cliente autorizado; si no aparece en la lista, agrégalo manualmente.</span><button class="btn pri" data-act="userCreate">${ic('plus', 14)} Crear usuario</button></div></div>` : '<div class="muted sm" style="margin-top:10px">Para crear y administrar cuentas desde la plataforma, el Worker debe tener el binding <code>STATE</code>. Las cuentas declaradas en variables también se pueden gestionar aquí mediante permisos sobrescritos.</div>') : '';
   const log = (S.log || []).slice().sort((a, b) => b.at - a.at).slice(0, 20).map(l => `<tr class="${S.tickets[l.tid] ? 'click' : ''}" ${S.tickets[l.tid] ? `data-act="openTicket" data-id="${esc(l.tid)}"` : ''}><td class="muted sm" style="white-space:nowrap">${ago(l.at)}</td><td><b>${esc(l.by === 'IA' ? 'IA' : prettyUser(l.by))}</b></td><td>#${esc(l.tid)} · ${esc(l.txt)}</td></tr>`).join('');
-  return `<div class="card team-card" style="margin-bottom:16px"><div class="section-head"><div><h3>Equipo y accesos</h3><p>Administra perfiles de Project Manager, Tecnología, Cliente y roles personalizados. Elige los módulos y clientes que puede consultar cada integrante. La IA permanece exclusiva del administrador principal.</p></div><span class="pill p-inference">${list.length} usuario(s)</span></div>
+  return `<div class="card team-card" style="margin-bottom:16px"><div class="section-head"><div><h3>Equipo y accesos</h3><p>Administra perfiles de Project Manager, Tecnología, Cliente y roles personalizados. Elige los módulos y clientes que puede consultar cada integrante. La IA permanece exclusiva del administrador principal.</p></div><div class="row"><span class="pill p-inference">${list.length} usuario(s)</span><button class="btn sm" data-act="usersReload">${ic('refresh',13)} Actualizar usuarios</button></div></div>
     <div class="muted sm" style="margin:4px 0 10px">Tu perfil: <b>${esc(roleName())}</b>. Los permisos de módulo se combinan con el alcance de clientes. El administrador conserva acceso total.</div>
     ${list.length ? `<div class="table-scroll"><table class="tb"><thead><tr><th>Usuario</th><th>Perfil</th><th>Acceso</th><th>IA</th><th>Origen</th><th>Último acceso</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : '<div class="muted">Cargando equipo…</div>'}
-    ${UI.um.err && isAdmin() ? `<div class="login-err">${esc(UI.um.err)}</div>` : ''}${create}${cred}
+    ${UI.um.err && isAdmin() ? `<div class="login-err">${esc(UI.um.err)}</div>` : ''}${isAdmin() && !kvOk ? `<div class="notice-manual-ai" style="margin-top:12px"><b>No se pueden crear cuentas todavía.</b> El Worker respondió sin el binding KV <code>STATE</code>. En Cloudflare, abre Settings → Bindings → Add → KV namespace, asigna el nombre <code>STATE</code> y selecciona el namespace de PM Hub. Después pulsa «Actualizar usuarios».</div>` : ''}${create}${cred}
     <h3 style="margin-top:20px">Actividad reciente del equipo</h3>${log ? `<div class="table-scroll"><table class="tb"><tbody>${log}</tbody></table></div>` : '<div class="muted">Aún no hay cambios registrados.</div>'}<h3 style="margin-top:18px">Auditoría de usuarios y configuración</h3>${(S.adminAudit||[]).slice().reverse().slice(0,30).map(x=>`<div class="audit-mini"><b>${esc(prettyUser(x.by))}</b><span>${esc(x.action)} · ${esc(fmtTS(x.at))}</span><small>${esc(x.detail||'')}</small></div>`).join('')||'<div class="muted sm">Sin cambios administrativos registrados.</div>'}</div>`;
 }
 function MODULES_ACCESS_SUMMARY(p) {
@@ -3004,7 +3073,7 @@ function MODULES_ACCESS_SUMMARY(p) {
 
 /* ---------- datos compartidos entre usuarios (3-way merge sobre KV) ---------- */
 const SH_T = ['client', 'subject', 'type', 'zdStatus', 'ticketNo', 'createdAt', 'updatedAt', 'zdClosed', 'steps', 'reminders', 'plan', 'meetings', 'notes', 'internal', 'deliveryManual', 'dateAsked', 'rep', 'ai', 'triage', 'requirement', 'slackId', 'slackName', 'slackAuto', 'slackMatch', 'slackManualOff', 'converted', 'tech', 'sumManual', 'sig', 'audit', 'updatedBy', 'updatedAtAudit', 'ganttOrderMode', 'ganttOverrides', 'statusHistory', 'closedAt'];
-const SH_TOP = ['folders', 'archive', 'templates', 'clientCfg', 'viewAll', 'statusManual', 'planTemplate', 'clientUpdates', 'adminAudit', 'customTicketStatuses', 'globalPlan', 'kpiCatalog', 'kpiMeasurements', 'kpiSnapshots'];
+const SH_TOP = ['folders', 'archive', 'templates', 'clientCfg', 'viewAll', 'statusManual', 'planTemplate', 'clientUpdates', 'adminAudit', 'customTicketStatuses', 'slackNoTicket', 'globalPlan', 'kpiCatalog', 'kpiMeasurements', 'kpiSnapshots'];
 const BASE_K = 'pm_base_v1';
 const SH = { rev: 0, base: null, busy: false, quiet: false, dirty: false, err: '', at: 0, by: '', timer: null };
 const emptyish = v => v == null || v === '' || v === false || (Array.isArray(v) ? !v.length : (typeof v === 'object' && Object.values(v).every(emptyish)));
@@ -3014,6 +3083,12 @@ function merge3(b, l, r, key) {
   if (same(l, r)) return l;
   if (same(l, b)) return r;
   if (same(r, b)) return l;
+  if (key === 'slackNoTicket' && Array.isArray(l) && Array.isArray(r)) {
+    const base = new Set(Array.isArray(b) ? b : []), left = new Set(l), right = new Set(r);
+    const merged = new Set([...base, ...left, ...right]);
+    for (const id of base) if (!left.has(id) || !right.has(id)) merged.delete(id);
+    return [...merged];
+  }
   if ((key === 'ai' || key === 'tech' || key === 'sumManual') && l && r && typeof l === 'object' && typeof r === 'object') return (l.ts || 0) >= (r.ts || 0) ? l : r;
   if (Array.isArray(l) && Array.isArray(r)) {
     if ([...l, ...r].every(x => x && typeof x === 'object' && x.id !== undefined)) {
@@ -3038,7 +3113,7 @@ function merge3(b, l, r, key) {
   }
   return l;   // conflicto en un valor simple: gana lo mío
 }
-function pristine() { const d = defaults(); return { T: {}, gone: {}, log: [], folders: d.folders, archive: [], templates: d.templates, clientCfg: {}, viewAll: null, statusManual: [], planTemplate: d.planTemplate, clientUpdates: [], adminAudit: [], customTicketStatuses: [], globalPlan: [], kpiCatalog: d.kpiCatalog, kpiMeasurements: [], kpiSnapshots: [] }; }
+function pristine() { const d = defaults(); return { T: {}, gone: {}, log: [], folders: d.folders, archive: [], templates: d.templates, clientCfg: {}, viewAll: null, statusManual: [], planTemplate: d.planTemplate, clientUpdates: [], adminAudit: [], customTicketStatuses: [], slackNoTicket: [], globalPlan: [], kpiCatalog: d.kpiCatalog, kpiMeasurements: [], kpiSnapshots: [] }; }
 function extractShared() {
   const T = {};
   for (const [id, t] of Object.entries(S.tickets)) { const o = {}; SH_T.forEach(k => { if (t[k] !== undefined) o[k] = t[k]; }); T[id] = o; }
@@ -3559,7 +3634,7 @@ const ACT = {
     try { await login(url, user, pass, rem); }
     catch (e) { UI.loginMsg = e.message; return render(); }
     UI.loginMsg = ''; render(); startTimers();
-    await loadHealth(); loadAiModels(true); await loadMe(); startTimers(); if (canSyncShared()) await syncShared(); await syncAll();
+    await loadHealth(); loadAiModels(true); await loadMe(); startTimers(); if (canSyncShared()) await syncShared(); await syncAll(false);
   },
   logout: () => { if (confirm('¿Cerrar sesión? Se borra de este navegador la caché de mensajes; tus pendientes y notas se conservan.')) logout('Sesión cerrada.'); },
   nav: d => go(d.v, d.id),
@@ -3576,7 +3651,7 @@ const ACT = {
   calWho: d => { UI.cal.who = UI.cal.who === d.w ? '' : d.w; render(); },
   calClear: () => { UI.cal.who = ''; UI.cal.area = ''; render(); },
   closeTab: d => { UI.tabs = UI.tabs.filter(x => x !== d.id); if (UI.route.v === 'ticket' && UI.route.id === d.id) UI.route = { v: canViewModule('dash') ? 'dash' : routeForModule((PM_MODULES.find(x => canViewModule(x.id)) || { id: 'dash' }).id), id: 'all' }; render(); },
-  refresh: () => { UI.forceMeta = true; syncAll(); },
+  refresh: () => { UI.forceMeta = true; syncAll(true); },
   refreshOne: async d => { const t = T_(d.id); try { await refreshTicket(d.id, true); if (t.slackId) await refreshSlack(t); } catch (e) { toast(e.message, 'err'); } save(); render(); },
   /* dashboards */
   newFolder: () => { const n = prompt('Nombre de la carpeta (ej: Autónoma, Proyectos 2026)'); if (n && n.trim()) { S.folders.push({ id: uid(), name: n.trim(), open: true, dashboards: [] }); save(); render(); } },
@@ -3704,6 +3779,18 @@ const ACT = {
   stAI: () => aiBatch(statusList().list),
   briefAI: () => { const d = curDash(); briefAI(UI.route.v === 'status' ? statusList().list : filterTickets(d ? d.filters : UI.fAll)); },
   briefClose: () => { UI.brief = null; render(); },
+  usersReload: async () => { await loadUsers(); render(); if (UI.um.kv) toast('Lista de usuarios actualizada.'); },
+  clientCustomAdd: d => {
+    const target = String(d.target || 'umClient');
+    const input = document.getElementById(target + '_custom_client');
+    const value = String(input && input.value || '').trim();
+    if (!value) return toast('Escribe el nombre del cliente.', 'err');
+    const list = target === 'umEditClient' ? (UI.um.edit && UI.um.edit.clients) : UI.um.draft.clients;
+    if (!Array.isArray(list)) return;
+    if (!list.some(x => cmp(x) === cmp(value))) list.push(value);
+    if (target === 'umEditClient') accessModal(); else render();
+    toast(`Cliente «${value}» agregado a los permisos.`);
+  },
   userCreate: async () => {
     const d = UI.um.draft; d.user = ($('#um_user') || {}).value || d.user || '';
     const u = norm(d.user).trim().replace(/\s+/g, '.').replace(/[^a-z0-9._-]/g, ''), pf = profDef(d.profile), custom = d.profile === 'custom';
@@ -3717,16 +3804,16 @@ const ACT = {
     if (custom && !Object.values(permissions.modules || {}).some(x => x.view)) return toast('Activa al menos un módulo para este rol.', 'err');
     if (baseRole === 'lector') Object.values(permissions.modules || {}).forEach(x => x.edit = false);
     try {
-      await api('/users', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user: u, password: pass, role: baseRole === 'admin' ? 'editor' : baseRole, roleName: roleNameValue, profile: d.profile, clients, ai: false, permissions: { ...permissions, ai: { enabled: false, modules: [] } }, slackUserId: d.slackUserId || '', email: d.email || '' }) });
+      await api('/users', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user: u, password: pass, displayName: d.displayName || '', role: baseRole === 'admin' ? 'editor' : baseRole, roleName: roleNameValue, profile: d.profile, clients, ai: false, permissions: { ...permissions, ai: { enabled: false, modules: [] } }, slackUserId: d.slackUserId || '', email: d.email || '' }) });
       auditAdmin('Creó usuario',`${u} · ${roleNameValue} · ${clients.join(', ')}`); save(); UI.um.cred = { user: u, pass, role: baseRole, roleName: roleNameValue, clients };
-      UI.um.draft = { user: '', email: '', profile: 'pm', clients: [], role: 'editor', roleName: 'Project Manager', permissions: profDef('pm').permissions, allClients: false, slackUserId: '' };
+      UI.um.draft = { user: '', displayName: '', email: '', profile: 'pm', clients: [], role: 'editor', roleName: 'Project Manager', permissions: profDef('pm').permissions, allClients: false, slackUserId: '' };
       await loadUsers(); render(); toast('Usuario creado');
     } catch (e) { toast(e.message, 'err'); }
   },
   userAccess: d => {
     const u = UI.um.users.find(x => x.user === d.u); if (!u) return;
     const profile = profileOf(u.role, u.clients, u.profile);
-    UI.um.edit = { user: u.user, profile, role: u.role, roleName: u.roleName || profDef(profile).roleName, clients: u.clients === '*' ? [] : (Array.isArray(u.clients) ? u.clients.slice() : []), permissions: clonePerms(u.permissions || profDef(profile).permissions), slackUserId: u.slackUserId || '', email: u.email || '' };
+    UI.um.edit = { user: u.user, displayName: u.displayName || '', profile, role: u.role, roleName: u.roleName || profDef(profile).roleName, clients: u.clients === '*' ? [] : (Array.isArray(u.clients) ? u.clients.slice() : []), permissions: clonePerms(u.permissions || profDef(profile).permissions), slackUserId: u.slackUserId || '', email: u.email || '' };
     accessModal();
   },
   userAccessSave: async () => {
@@ -3739,19 +3826,19 @@ const ACT = {
     if (custom && !Object.values(permissions.modules || {}).some(x => x.view)) return toast('Activa al menos un módulo para este rol.', 'err');
     if (baseRole === 'lector') Object.values(permissions.modules || {}).forEach(x => x.edit = false);
     try {
-      await api('/users', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user: e.user, role: baseRole === 'admin' ? 'editor' : baseRole, roleName: roleNameValue, profile: e.profile, clients: e.clients, ai: false, permissions: { ...permissions, ai: { enabled: false, modules: [] } }, slackUserId: e.slackUserId || '', email: e.email || '' }) });
+      await api('/users', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user: e.user, displayName: e.displayName || '', role: baseRole === 'admin' ? 'editor' : baseRole, roleName: roleNameValue, profile: e.profile, clients: e.clients, ai: false, permissions: { ...permissions, ai: { enabled: false, modules: [] } }, slackUserId: e.slackUserId || '', email: e.email || '' }) });
       auditAdmin('Actualizó permisos de usuario',`${e.user} · ${roleNameValue} · ${e.clients.join(', ')}`); closeModal(); save(); await loadUsers(); toast('Permisos actualizados');
     } catch (er) { toast(er.message, 'err'); }
   },
   userReset: async d => {
     const pass = genPass(14), x = UI.um.users.find(z => z.user === d.u); if (!x || !confirm(`¿Generar una nueva contraseña para ${d.u}? La anterior deja de servir.`)) return;
-    try { await api('/users', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user: d.u, password: pass, role: x.role === 'admin' ? 'editor' : x.role, roleName: x.roleName, profile: x.profile, clients: x.clients, ai: false, permissions: { ...(x.permissions || {}), ai: { enabled: false, modules: [] } }, slackUserId: x.slackUserId || '', email: x.email || '' }) }); auditAdmin('Restableció contraseña de usuario',d.u); save(); UI.um.cred = { user: d.u, pass, role: x.role, roleName: x.roleName, clients: x.clients }; render(); }
+    try { await api('/users', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user: d.u, password: pass, displayName: x.displayName || '', role: x.role === 'admin' ? 'editor' : x.role, roleName: x.roleName, profile: x.profile, clients: x.clients, ai: false, permissions: { ...(x.permissions || {}), ai: { enabled: false, modules: [] } }, slackUserId: x.slackUserId || '', email: x.email || '' }) }); auditAdmin('Restableció contraseña de usuario',d.u); save(); UI.um.cred = { user: d.u, pass, role: x.role, roleName: x.roleName, clients: x.clients }; render(); }
     catch (e) { toast(e.message, 'err'); }
   },
   userActivate: async d => {
     const x=UI.um.users.find(z=>z.user===d.u); if(!x)return;
     try {
-      await api('/users',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({user:x.user,role:x.role==='admin'?'editor':x.role,roleName:x.roleName,profile:x.profile,clients:x.clients,permissions:{...(x.permissions||{}),ai:{enabled:false,modules:[]}},slackUserId:x.slackUserId||'',email:x.email||'',active:true})});
+      await api('/users',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({user:x.user,displayName:x.displayName||'',role:x.role==='admin'?'editor':x.role,roleName:x.roleName,profile:x.profile,clients:x.clients,permissions:{...(x.permissions||{}),ai:{enabled:false,modules:[]}},slackUserId:x.slackUserId||'',email:x.email||'',active:true})});
       auditAdmin('Reactivó usuario',x.user);await loadUsers();render();toast('Cuenta reactivada.');
     } catch(e){toast(e.message,'err');}
   },
@@ -4017,6 +4104,7 @@ const CH = {
   },
   ganttMode: el => { const t=T_(el.dataset.id);if(!t)return;t.ganttOrderMode=el.value==='manual'?'manual':'date';if(t.ganttOrderMode==='manual')(t.plan||[]).forEach((p,i)=>p.order=Number(p.order||i+1));auditTicket(t,'Cambió orden del Gantt',t.ganttOrderMode==='manual'?'Orden manual':'Orden por fecha de inicio');save();render(); },
   planTemplateField: el => { if(!isAdmin()||!S.planTemplate)return;const x=S.planTemplate.items.find(p=>String(p.id)===String(el.dataset.id));if(!x)return;const v=String(el.value||'').trim(),k=el.dataset.k;if(['text','who'].includes(k)&&!v)return toast(k==='who'?'La plantilla requiere responsable en todas las actividades.':'La actividad requiere nombre.','err');if(k==='end'&&x.start&&v&&v<x.start)return toast('La fecha de fin no puede ser anterior al inicio.','err');x[k]=v;if(k==='start'&&x.end&&v&&x.end<v)x.end=v;save(1200); },
+  slackPrivacy: el => { UI.slackView.privacy = el.value || 'all'; render(); },
   slackSearch: el => { UI.slackView.q=String(el.value||''); },
   clientStatusSel: el => { UI.clientStatusClient=el.value;render(); },
   stepField: el => { const t=T_(el.dataset.id),s=(t.steps||[]).find(x=>x.id===el.dataset.sid); if(s&&!(el.dataset.k==='text'&&!el.value.trim())){s[el.dataset.k]=el.value.trim();s.updatedBy=meName();s.updatedAt=Date.now();auditTicket(t,'Editó actividad de seguimiento',`${s.text} · ${el.dataset.k}`);}save();softRender(); },
@@ -4079,6 +4167,8 @@ Object.assign(ACT, {
     auditTicket(t,published?'Publicó Status cliente':'Actualizó borrador de Status cliente',`${t.client} · ${t.subject}`);save(1200);closeModal();render();toast(published?'Status publicado para el cliente.':'Borrador del Status cliente guardado.');
   },
   slackRefresh: () => { UI.slackView.loading = true; UI.slackErr = ''; render(); syncSlack(true); },
+  slackChannelAdd: d => toggleSlackNoTicket(d.id, true),
+  slackChannelRemove: d => toggleSlackNoTicket(d.id, false),
   slackTab: d => { const next = d.tab === 'detail' && UI.slackView.detail ? 'detail' : 'channels'; UI.slackView.tab = next; render(); },
   slackChannelOpen: async d => {
     const c=C.channels.find(x=>String(x.id)===String(d.id)); if(!c) return toast('No se encontró el canal. Actualiza la lista de Slack.','err');
@@ -4192,7 +4282,7 @@ Object.assign(ACT, {
     if(source==='slack'&&!channelId)return toast('Selecciona el canal de Slack de origen.','err');
     if(source==='zendesk'&&!ticketId)return toast('Selecciona el ticket Zendesk relacionado.','err');
     const ch=C.channels.find(x=>x.id===channelId), t=ticketId?S.tickets[ticketId]:null;
-    const item={id:uid(),title,client,project:project||(t?t.subject:'Actividad general'),who,start,end,area:String($('#gpl_area')?.value||'Proyectos').trim(),kind:String($('#gpl_kind')?.value||'tarea'),status:String($('#gpl_status')?.value||'Por iniciar'),done:String($('#gpl_status')?.value||'Por iniciar')==='Completado',doneAt:String($('#gpl_status')?.value||'Por iniciar')==='Completado'?Date.now():0,doneBy:String($('#gpl_status')?.value||'Por iniciar')==='Completado'?meName():'',source:['slack','zendesk','status','meeting'].includes(source)?source:'manual',channelId:source==='slack'?channelId:'',channelName:ch?.name||'',ticketId:source==='zendesk'?ticketId:'',order:(S.globalPlan||[]).length+1,createdAt:Date.now(),createdBy:meName(),updatedAt:Date.now(),updatedBy:meName()};
+    const assignedUser=String($('#gpl_assigned_user')?.value||'').trim();const item={id:uid(),title,client,project:project||(t?t.subject:'Actividad general'),who,assignedUser,start,end,area:String($('#gpl_area')?.value||'Proyectos').trim(),kind:String($('#gpl_kind')?.value||'tarea'),status:String($('#gpl_status')?.value||'Por iniciar'),done:String($('#gpl_status')?.value||'Por iniciar')==='Completado',doneAt:String($('#gpl_status')?.value||'Por iniciar')==='Completado'?Date.now():0,doneBy:String($('#gpl_status')?.value||'Por iniciar')==='Completado'?meName():'',source:['slack','zendesk','status','meeting'].includes(source)?source:'manual',channelId:source==='slack'?channelId:'',channelName:ch?.name||'',ticketId:source==='zendesk'?ticketId:'',order:(S.globalPlan||[]).length+1,createdAt:Date.now(),createdBy:meName(),updatedAt:Date.now(),updatedBy:meName()};
     S.globalPlan=S.globalPlan||[];S.globalPlan.push(item);S.log=(S.log||[]).concat({id:uid(),at:Date.now(),by:meName(),client,txt:`Agregó actividad al Gantt general: ${title}`}).slice(-200);save(900);render();toast('Actividad agregada al Gantt general.');
   },
   globalPlanDelete: d => {
@@ -4329,6 +4419,13 @@ Object.assign(CH, {
   }
 });
 
+document.addEventListener('scroll', e => {
+  if (e.target && e.target.classList && e.target.classList.contains('nav-scroll')) {
+    UI.navScroll = e.target.scrollTop || 0;
+    try { localStorage.setItem('pm_hub_nav_scroll_v1', JSON.stringify(UI.navScroll)); } catch {}
+  }
+}, true);
+
 document.addEventListener('click', e => {
   if (UI.bell && !e.target.closest('.bellmenu') && !e.target.closest('[data-act="bell"]')) { UI.bell = false; render(); }
   const el = e.target.closest('[data-act]'); if (!el) return;
@@ -4384,6 +4481,6 @@ window.addEventListener('beforeunload', e => { flushSave(); if (REC.on) { e.prev
     C.comments = {}; C.slack = {}; C.allowedTicketIds = null; C.me = null; UI.tabs = []; UI.tab = {}; UI.ticketAcl = {}; UI.dailyText = ''; UI.extra = {}; UI.techRes = {};
   }
   render(); startTimers();
-  if (configured()) { await loadHealth(); loadAiModels(true); await loadMe(); startTimers(); if (canSyncShared()) await syncShared(); await syncAll(); }
+  if (configured()) { await loadHealth(); loadAiModels(true); await loadMe(); startTimers(); if (canSyncShared()) await syncShared(); await syncAll(false); }
   tick();
 })();
