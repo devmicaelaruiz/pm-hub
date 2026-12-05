@@ -777,3 +777,83 @@ table.tb tr.click:hover td{background:#f5f8fd}
   .slack-kpis .card:last-child{grid-column:1/-1}
   .client-status-grid{grid-template-columns:1fr}
 }
+
+
+/* PM Hub v4.4.1 · animaciones suaves de Status y Slack */
+@keyframes pmHubRiseIn {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.client-portal-head,
+.client-portal-filter,
+.client-portal-empty,
+.client-status-card,
+.slack-kpis .card,
+.slack-channel-card,
+.slack-detail,
+.stp .st-head,
+.stp .st-meta,
+.stp .st-box,
+.stp .st-table {
+  animation: pmHubRiseIn .42s ease both;
+}
+.client-status-card:nth-child(2), .slack-channel-card:nth-child(2) { animation-delay: 45ms; }
+.client-status-card:nth-child(3), .slack-channel-card:nth-child(3) { animation-delay: 90ms; }
+.client-status-card:nth-child(4), .slack-channel-card:nth-child(4) { animation-delay: 135ms; }
+.client-status-card { transition: transform .2s ease, box-shadow .2s ease, border-color .2s ease; }
+.client-status-card:hover { transform: translateY(-3px); box-shadow: 0 10px 28px rgba(30,45,65,.10); }
+.slack-channel-card { transition: transform .2s ease, box-shadow .2s ease, border-color .2s ease; }
+.slack-channel-card:hover { transform: translateY(-3px); box-shadow: 0 10px 26px rgba(30,45,65,.10); }
+.client-status-pending { margin-top: 12px; padding: 12px 14px; border: 1px dashed var(--line); border-radius: 9px; background: #f8fafc; }
+.client-status-pending b { font-size: 12px; }
+.client-status-pending p { margin: 5px 0 0; color: var(--muted); font-size: 12px; }
+.slack-view-tabs { display:flex; gap:8px; margin:0 0 16px; border-bottom:1px solid var(--line); }
+.slack-view-tabs button { display:inline-flex; align-items:center; gap:8px; padding:10px 13px; border:0; border-bottom:2px solid transparent; background:transparent; color:var(--muted); font:inherit; font-weight:700; cursor:pointer; }
+.slack-view-tabs button.on { color:var(--blue); border-bottom-color:var(--blue); }
+.slack-view-tabs button:disabled { opacity:.45; cursor:not-allowed; }
+.slack-view-tabs button span { padding:2px 7px; border-radius:99px; background:var(--surface-2, #eef2f7); font-size:10px; }
+.slack-access-note { margin-top:12px; }
+.slack-loading { display:flex; flex-direction:column; align-items:center; gap:10px; padding:40px 20px; }
+.slack-channel-card[hidden], [data-slack-empty][hidden] { display:none !important; }
+@media (prefers-reduced-motion: reduce) {
+  .client-portal-head, .client-portal-filter, .client-portal-empty, .client-status-card, .slack-kpis .card,
+  .slack-channel-card, .slack-detail, .stp .st-head, .stp .st-meta, .stp .st-box, .stp .st-table { animation:none !important; transition:none !important; }
+}
+
+
+/* PM Hub 4.5 · Gantt general, KPI dashboard and configurable statuses */
+.ticket-status-settings .ticket-status-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin-top:12px}
+.ticket-status-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 11px;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+.ticket-status-row small{color:var(--muted);font-size:11px;margin-left:auto}
+.global-gantt-summary,.kpi-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;margin:14px 0}
+.global-gantt-summary .card,.kpi-summary .card{padding:14px;display:flex;flex-direction:column;gap:5px}
+.global-gantt-summary b,.kpi-summary b{font-size:25px}
+.global-gantt-summary span,.kpi-summary span{font-size:12px;color:var(--muted)}
+.global-gantt-add{margin:16px 0}
+.global-gantt-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px}
+.global-gantt-table input.mini{min-width:110px;max-width:190px}
+.kpi-tabs{display:flex;gap:8px;flex-wrap:wrap;border-bottom:1px solid var(--line);margin:14px 0;padding-bottom:9px}
+.kpi-tabs button{border:1px solid var(--line);background:var(--surface);color:var(--muted);padding:9px 13px;border-radius:9px;cursor:pointer;font-weight:600}
+.kpi-tabs button.on{background:var(--accent-soft);color:var(--accent);border-color:var(--accent)}
+.kpi-toolbar{display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin:12px 0}
+.kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px}
+.kpi-card{border:1px solid var(--line);border-radius:14px;background:var(--surface);padding:15px;min-width:0;animation:kpiFadeIn .24s ease both;transition:transform .18s ease,border-color .18s ease}
+.kpi-card:hover{transform:translateY(-2px);border-color:var(--accent)}
+.kpi-card h3{font-size:14px;line-height:1.35;margin:11px 0 7px}
+.kpi-card .kpi-value{font-size:30px;font-weight:750;letter-spacing:-.04em;margin:3px 0}
+.kpi-card .kpi-target{font-size:11px;color:var(--muted)}
+.kpi-card p{font-size:12px;color:var(--muted);margin:10px 0;min-height:30px}
+.kpi-card small{font-size:10px;color:var(--muted);display:block;margin:8px 0}
+.kpi-group{font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.kpi-progress{height:5px;border-radius:99px;background:var(--line);overflow:hidden;margin-top:11px}
+.kpi-progress span{height:100%;display:block;background:var(--accent);border-radius:99px;transition:width .35s ease}
+.kpi-card.good .kpi-progress span{background:#219b67}
+.kpi-card.bad .kpi-progress span{background:#d84b56}
+.kpi-card.neutral .kpi-progress span{background:#8794a7}
+.kpi-gantt-list{display:grid;gap:8px}
+.kpi-gantt-row{display:flex;align-items:center;justify-content:space-between;gap:16px;border:1px solid var(--line);border-radius:11px;padding:12px;background:var(--surface);cursor:pointer}
+.kpi-gantt-row span{display:grid;gap:4px}
+.kpi-gantt-row small,.kpi-gantt-row em{font-size:11px;color:var(--muted);font-style:normal}
+.kpi-footnote{font-size:11px;color:var(--muted);border-top:1px solid var(--line);padding-top:12px;margin-top:20px}
+@keyframes kpiFadeIn{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
+@media(max-width:720px){.global-gantt-form{grid-template-columns:1fr}.kpi-grid{grid-template-columns:1fr}.global-gantt-table{min-width:1050px}.kpi-toolbar{align-items:flex-start}}
