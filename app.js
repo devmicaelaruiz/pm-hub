@@ -4,7 +4,7 @@
    Web estática (GitHub Pages) + proxy Cloudflare Worker (Zendesk, Slack, IA)
    ===================================================================== */
 
-const VERSION = 'v4.4.1 · Corrección Slack, Status cliente y conexión';
+const VERSION = 'v4.6 · Control de bolsas y registro de horas';
 const DEFAULT_WORKER_URL = String((window.PM_HUB_CONFIG && window.PM_HUB_CONFIG.workerUrl) || '').trim().replace(/\/+$/, '');
 
 /* ---------- utilidades ---------- */
@@ -175,8 +175,8 @@ function flushSave() {
   clearTimeout(saveT);
   persistLocal();
 }
-function save(syncDelay = 12000) {
-  const syncModule = moduleForRoute();
+function save(syncDelay = 12000, moduleOverride = '') {
+  const syncModule = moduleOverride || moduleForRoute();
   const writeModule = syncModule === 'clientStatus' && canEditModule('status') ? 'status' : syncModule;
   clearTimeout(saveT);
   saveT = setTimeout(() => {
@@ -532,6 +532,7 @@ function tick() {
     }
   }
   gapDigest();
+  checkHourPackAlerts();
   const nod = missingDelivery(['pry']).length;
   if (nod) { const mon = new Date(now); mon.setDate(now.getDate() - ((now.getDay() + 6) % 7)); alertOnce('nodate:' + isoDay(mon), '', 'cal', `${nod} proyecto(s) sin fecha de cierre. Pídesela a ${S.settings.dateOwner} desde el Calendario.`); }
   const hhmm = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
@@ -1043,14 +1044,71 @@ function calEvents(f) {
 const REP_STATES = [['En producción', '#2e9e5b'], ['En desarrollo', '#f08c00'], ['En evaluación', '#e6c200'], ['Bloqueado', '#d64545'], ['Cerrado', '#7d8791'], ['Finalizado', '#7a4fd1']];
 const repColor = s => (REP_STATES.find(x => x[0] === s) || [0, '#999'])[1];
 const repOf = t => {
-  t.rep = t.rep || { estado: '', area: '', resp: '', hEst: '', hours: {}, sit: '', next: '' };
+  t.rep = t.rep || { estado: '', area: '', resp: '', hEst: '', hours: {}, timeEntries: [], sit: '', next: '' };
   if (!t.rep.hours || typeof t.rep.hours !== 'object') t.rep.hours = {};
+  if (!Array.isArray(t.rep.timeEntries)) t.rep.timeEntries = [];
   return t.rep;
 };
 const statusRecordById = id => (S.statusManual || []).find(t => String(t.id) === String(id)) || S.tickets[String(id)];
-const cfgGet = c => S.clientCfg[c] || { bolsa: '', plataforma: '', totalEst: '' };
-const cfgOf = c => (S.clientCfg[c] = S.clientCfg[c] || { bolsa: '', plataforma: '', totalEst: '' });
-const fmtH = n => `${Math.round((+n || 0) * 10) / 10}`.replace('.', ',') + ' h';
+const cfgGet = c => ({ bolsa: '', plataforma: '', totalEst: '', alertAt: 2, ...(S.clientCfg[c] || {}) });
+const cfgOf = c => {
+  S.clientCfg[c] = S.clientCfg[c] || { bolsa: '', plataforma: '', totalEst: '', alertAt: 2 };
+  if (S.clientCfg[c].alertAt === undefined || S.clientCfg[c].alertAt === null || S.clientCfg[c].alertAt === '') S.clientCfg[c].alertAt = 2;
+  return S.clientCfg[c];
+};
+const fmtH = n => `${(Math.round((+n || 0) * 100) / 100).toFixed(2).replace(/\.?0+$/, '')}`.replace('.', ',') + ' h';
+function timeEntriesOf(t) { return repOf(t).timeEntries; }
+function ticketHoursUsed(t, month) {
+  const r = t.rep || {};
+  const manual = Math.max(0, Number((r.hours || {})[month]) || 0);
+  const logged = (Array.isArray(r.timeEntries) ? r.timeEntries : []).filter(x => String(x.date || '').slice(0, 7) === String(month)).reduce((sum, x) => sum + Math.max(0, Number(x.hours) || 0), 0);
+  return Math.round((manual + logged) * 100) / 100;
+}
+function timeEntryDuration(start, end, breakMinutes = 0) {
+  if (!/^\d{2}:\d{2}$/.test(String(start || '')) || !/^\d{2}:\d{2}$/.test(String(end || ''))) return null;
+  const a = Number(start.slice(0, 2)) * 60 + Number(start.slice(3, 5));
+  const b = Number(end.slice(0, 2)) * 60 + Number(end.slice(3, 5));
+  const minutes = b - a - Math.max(0, Number(breakMinutes) || 0);
+  return minutes > 0 ? { minutes, hours: Math.round(minutes / 60 * 100) / 100 } : null;
+}
+function hourRecords() {
+  const records = new Map();
+  Object.values(S.tickets || {}).forEach(t => records.set('zd:' + String(t.id), t));
+  (S.statusManual || []).forEach(t => records.set('manual:' + String(t.id), t));
+  return [...records.values()];
+}
+function clientHoursUsed(client, month) {
+  return hourRecords().filter(t => norm(t.client) === norm(client)).reduce((sum, t) => sum + ticketHoursUsed(t, month), 0);
+}
+function hourPackInfo(client, month) {
+  const cfg = cfgGet(client), bag = Math.max(0, Number(cfg.bolsa) || 0), used = clientHoursUsed(client, month);
+  const remaining = bag - used, thresholdRaw = cfg.alertAt === '' || cfg.alertAt === null || cfg.alertAt === undefined ? 2 : Number(cfg.alertAt), threshold = Number.isFinite(thresholdRaw) ? Math.max(0, thresholdRaw) : 2;
+  let state = 'unconfigured', label = 'Sin bolsa configurada', tone = 'neutral';
+  if (bag > 0) {
+    if (used > bag + 0.000001) { state = 'exceeded'; label = 'Bolsa excedida'; tone = 'bad'; }
+    else if (used >= bag - 0.000001) { state = 'limit'; label = 'Límite alcanzado'; tone = 'bad'; }
+    else if (remaining <= threshold + 0.000001) { state = 'near'; label = `Cerca del límite · quedan ${fmtH(remaining)}`; tone = 'warning'; }
+    else { state = 'normal'; label = 'Dentro de la bolsa'; tone = 'good'; }
+  }
+  return { bag, used, remaining, threshold, state, label, tone, percent: bag > 0 ? Math.min(100, Math.max(0, used / bag * 100)) : 0 };
+}
+function checkHourPackAlerts(month = isoDay(new Date()).slice(0, 7)) {
+  if (String(month) !== isoDay(new Date()).slice(0, 7)) return;
+  for (const client of statusClients()) {
+    const info = hourPackInfo(client, month);
+    if (!(info.bag > 0)) continue;
+    const key = `hourpack:${encodeURIComponent(norm(client))}:${month}`;
+    if (info.threshold > 0 && info.used >= info.bag - info.threshold - 0.000001) {
+      alertOnce(`${key}:near`, '', 'hours', `${client} · la bolsa de horas está próxima al límite. Consumo: ${fmtH(info.used)} de ${fmtH(info.bag)}; quedan ${fmtH(Math.max(0, info.remaining))}.`);
+    }
+    if (info.used >= info.bag - 0.000001) {
+      alertOnce(`${key}:limit`, '', 'hours', `${client} · se alcanzó el límite de la bolsa de horas (${fmtH(info.used)} de ${fmtH(info.bag)}).`);
+    }
+    if (info.used > info.bag + 0.000001) {
+      alertOnce(`${key}:over`, '', 'hours', `${client} · se excedió la bolsa de horas por ${fmtH(info.used - info.bag)}. Consumo: ${fmtH(info.used)} de ${fmtH(info.bag)}.`);
+    }
+  }
+}
 function zdFieldVal(t, re) {
   for (const c of (t.fields || [])) { const f = fieldDef(c.id); if (f && c.value && re.test(norm(f.title))) { const v = fieldLabel(f, c.value); if (v && v !== '-') return String(v); } }
   return '';
@@ -1244,7 +1302,7 @@ function tabsHTML() {
   return `<div class="tabs">${home}${tks}<div class="grow"></div><div class="sync">${aiPickerHTML()}<span class="me" title="${esc(SH.err ? 'Sin sincronizar con el equipo: ' + SH.err : SH.last ? 'Sincronizado con el equipo ' + ago(SH.last) : 'Sesión')}">${esc(prettyUser(meName()))} · ${esc(roleName())}${restricted() ? ' · ' + myClients().length + ' cliente(s)' : ''}${S.settings.syncKV && C.health && C.health.kv !== false ? `<i class="sdot ${SH.err ? 'bad' : ''}"></i>` : ''}</span><span id="syncMsg">${syncHTML()}</span><button data-act="refresh" title="Actualizar ahora">${ic('refresh', 14)}<span>Actualizar</span></button></div></div>`;
 }
 function bellHTML() {
-  const items = S.notifications.slice(0, 40).map(a => `<div class="al ${a.read ? '' : 'un'}" data-act="alertGo" data-id="${a.tid}" data-aid="${a.id}"><div>${ic(a.kind === 'vence' ? 'clock' : a.kind === 'avance' ? 'refresh' : a.kind === 'cal' ? 'cal' : 'bell', 16)}</div><div><div>${esc(a.text)}</div><div class="muted sm">${ago(a.ts)}</div></div></div>`).join('');
+  const items = S.notifications.slice(0, 40).map(a => `<div class="al ${a.read ? '' : 'un'}" data-act="alertGo" data-id="${a.tid}" data-aid="${a.id}"><div>${ic(['vence','hours'].includes(a.kind) ? 'clock' : a.kind === 'avance' ? 'refresh' : a.kind === 'cal' ? 'cal' : 'bell', 16)}</div><div><div>${esc(a.text)}</div><div class="muted sm">${ago(a.ts)}</div></div></div>`).join('');
   return `<div class="bellmenu"><div class="row sp" style="padding:10px 12px;border-bottom:1px solid var(--line)"><b>Notificaciones</b><button class="btn sm" data-act="alertsRead">Marcar leídas</button></div>${items || '<div class="empty">Sin notificaciones</div>'}</div>`;
 }
 function viewHTML() {
@@ -1665,7 +1723,7 @@ function ticketView(t) {
       ${zdLink(t) ? `<a href="${zdLink(t)}" target="_blank" rel="noopener">${ic('ext', 14)} Abrir en Zendesk</a>` : ''}${slLink(t) ? `<a href="${slLink(t)}" target="_blank" rel="noopener">${ic('hash', 14)} Abrir canal de Slack</a>` : ''}</div>
     <div class="tk ${isAdmin() ? '' : 'tk-no-ai'}"><aside class="tk-left">${propsHTML(t, ru, ag)}</aside>
     <section class="tk-center"><div class="tk-head"><div><h2>${esc(t.subject)}</h2><div class="muted sm">${esc(t.formName || TYPES[t.type])} · creado ${fmtTS(t.createdAt)} · actividad ${ago(lastActivity(t))}</div></div>
-      <div class="row"><button class="btn" data-act="refreshOne" data-id="${t.id}" title="Actualizar este ticket">${ic('refresh', 14)}</button>${canManage ? `<button class="btn" data-act="archiveOnly" data-id="${t.id}" title="Archiva el ticket sin generar resumen">${ic('archive', 14)} Archivar</button><button class="btn pri" data-act="closeTicket" data-id="${t.id}" ${UI.busy['close' + t.id] ? 'disabled' : ''} title="Arma el resumen final para revisarlo y firmarlo antes de archivar">${ic('archive', 14)} ${UI.busy['close' + t.id] ? 'Generando…' : 'Archivar y generar resumen'}</button>` : ''}</div></div>
+      <div class="row"><button class="btn" data-act="refreshOne" data-id="${t.id}" title="Actualizar este ticket">${ic('refresh', 14)}</button>${canEditModule('status') ? `<button class="btn" data-act="timeEntryAdd" data-id="${t.id}" title="Registrar tiempo trabajado">${ic('clock',14)} Horas</button>` : ''}${canManage ? `<button class="btn" data-act="archiveOnly" data-id="${t.id}" title="Archiva el ticket sin generar resumen">${ic('archive', 14)} Archivar</button><button class="btn pri" data-act="closeTicket" data-id="${t.id}" ${UI.busy['close' + t.id] ? 'disabled' : ''} title="Arma el resumen final para revisarlo y firmarlo antes de archivar">${ic('archive', 14)} ${UI.busy['close' + t.id] ? 'Generando…' : 'Archivar y generar resumen'}</button>` : ''}</div></div>
       <div class="tk-tabs">${T('seg', 'check', 'Seguimiento')}${allowedTabs.includes('gantt') ? T('gantt', 'chart', 'Gantt y plan') : ''}${T('conv', 'mail', 'Zendesk')}${allowedTabs.includes('slack') ? T('slack', 'hash', 'Slack') : ''}${allowedTabs.includes('meet') ? T('meet', 'mic', 'Reuniones') : ''}${allowedTabs.includes('req') ? T('req', 'file', 'Formato') : ''}${allowedTabs.includes('access') ? T('access', 'users', 'Involucrados') : ''}${T('history', 'clock', 'Historial')}${allowedTabs.includes('tpl') ? T('tpl', 'file', 'Plantillas') : ''}</div>
       <div class="tk-body">${body}</div></section>
     ${isAdmin() ? `<aside class="tk-right">${aiPanel(t)}</aside>` : ''}</div>`;
@@ -2010,11 +2068,12 @@ function aiModelCard() {
 /* ---------- ajustes ---------- */
 function totalsCard() {
   if (!isAdmin()) return '';
+  const month = isoDay(new Date()).slice(0, 7);
   const cl = [...new Set([...statusClients(), ...Object.keys(S.clientCfg || {})])].sort((a, b) => a.localeCompare(b));
-  const calc = c => Object.values(S.tickets).filter(t => norm(t.client) === norm(c) && zdOpen(t)).reduce((a, t) => a + (parseFloat(repHoursEst(t)) || 0), 0);
-  return `<div class="card" style="margin-bottom:16px"><h3>Horas por cliente (solo administrador)</h3>
-    <div class="muted sm" style="margin:4px 0 10px">Fija aquí el «Total horas estimadas de los requerimientos» que aparece al pie del Status de cada cliente y la bolsa mensual. Si dejas el total vacío, se usa la suma de las horas de sus tickets.</div>
-    ${cl.length ? `<table class="tb"><thead><tr><th>Cliente</th><th>Total de requerimientos (h)</th><th>Suma actual de tickets</th><th>Bolsa mensual (h)</th></tr></thead><tbody>${cl.map(c => `<tr><td><b>${esc(c)}</b></td><td><input type="number" step="0.5" min="0" style="width:120px" data-ch="cfgField" data-c="${esc(c)}" data-k="totalEst" value="${esc(cfgGet(c).totalEst)}" placeholder="auto"></td><td class="muted">${fmtH(calc(c))}</td><td><input type="number" step="0.5" min="0" style="width:120px" data-ch="cfgField" data-c="${esc(c)}" data-k="bolsa" value="${esc(cfgGet(c).bolsa)}" placeholder="0"></td></tr>`).join('')}</tbody></table>` : '<div class="muted">Aún no hay clientes cargados.</div>'}</div>`;
+  return `<div class="card" style="margin-bottom:16px"><h3>Control de bolsas de horas por cliente</h3>
+    <div class="muted sm" style="margin:4px 0 10px">Conserva el total estimado de requerimientos y configura las horas contratadas por mes y el umbral de aviso. El consumo se calcula sumando los registros de tiempo y los ajustes manuales de todos los tickets y requerimientos del cliente, incluso si están cerrados. Periodo actual: <b>${esc(month)}</b>.</div>
+    ${cl.length ? `<div class="table-scroll"><table class="tb"><thead><tr><th>Cliente</th><th>Horas estimadas de requerimientos</th><th>Bolsa mensual contratada</th><th>Avisar cuando queden (h)</th><th>Horas consumidas</th><th>Saldo</th><th>Estado</th></tr></thead><tbody>${cl.map(c => { const info = hourPackInfo(c, month); const cls = info.tone === 'bad' ? 'p-red' : info.tone === 'warning' ? 'p-cliente' : info.tone === 'good' ? 'p-green' : 'p-grey'; const estimated = Object.values(S.tickets).filter(t => norm(t.client) === norm(c) && zdOpen(t)).reduce((sum, t) => sum + (parseFloat(repHoursEst(t)) || 0), 0); return `<tr><td><b>${esc(c)}</b></td><td><input type="number" step="0.5" min="0" style="width:125px" data-ch="cfgField" data-c="${esc(c)}" data-k="totalEst" value="${esc(cfgGet(c).totalEst)}" placeholder="${esc(fmtH(estimated))}"></td><td><input type="number" step="0.25" min="0" style="width:125px" data-ch="cfgField" data-c="${esc(c)}" data-k="bolsa" value="${esc(cfgGet(c).bolsa)}" placeholder="Sin bolsa"></td><td><input type="number" step="0.25" min="0" style="width:105px" data-ch="cfgField" data-c="${esc(c)}" data-k="alertAt" value="${esc(cfgGet(c).alertAt)}"></td><td class="num">${fmtH(info.used)}</td><td class="num">${info.bag > 0 ? fmtH(info.remaining) : '—'}</td><td><span class="pill ${cls}">${esc(info.label)}</span></td></tr>`; }).join('')}</tbody></table></div>` : '<div class="muted">Aún no hay clientes cargados.</div>'}
+    <div class="muted sm" style="margin-top:9px">Los avisos se generan una vez por cliente, por periodo y por etapa: próximo al límite, límite alcanzado y bolsa excedida.</div></div>`;
 }
 
 function ticketStatusesCard() {
@@ -2077,11 +2136,38 @@ function areaOpts(sel) {
 const whoDatalist = () => `<datalist id="dl_who">${whoSuggestions().map(w => `<option value="${esc(w)}">`).join('')}</datalist>`;
 const statePill = s => `<span class="pill ${({ Vencido: 'p-red', Hecho: 'p-green', Pasado: 'p-grey', Hoy: 'p-cliente', 'En curso': 'p-inference', 'Próximo': 'p-grey' })[s] || 'p-grey'}">${s}</span>`;
 
+/* Registro de horas por ticket: el consumo mensual se suma automáticamente por cliente. */
+function timeEntryModal(id) {
+  if (!canEditModule('status')) return toast('No tienes permiso para registrar horas.', 'err');
+  const t = statusRecordById(id);
+  if (!t) return toast('No se encontró el ticket o requerimiento.', 'err');
+  const month = UI.st.month || isoDay(new Date()).slice(0, 7);
+  const today = isoDay(new Date());
+  const defaultDate = today.slice(0, 7) === month ? today : `${month}-01`;
+  const entries = timeEntriesOf(t).filter(x => String(x.date || '').slice(0, 7) === month).slice().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  const total = ticketHoursUsed(t, month);
+  openModal(`<div class="hour-entry-modal">
+    <div class="row sp"><div><h2>Registrar horas · ${esc(t.client || 'Sin cliente')}</h2><p class="muted sm">${esc(t.subject || ('Ticket #' + t.id))} · Periodo ${esc(month)}</p></div><button class="ibtn" data-act="closeModal" aria-label="Cerrar">${ic('x',18)}</button></div>
+    <div class="hour-entry-total"><span>Consumo acumulado de este requerimiento</span><b>${fmtH(total)}</b></div>
+    <div class="create-user-grid">
+      <label class="lb">Fecha de trabajo<input type="date" id="te_date" value="${esc(defaultDate)}" max="${esc(today)}"></label>
+      <label class="lb">Hora de inicio<input type="time" id="te_start" value="09:00"></label>
+      <label class="lb">Hora de fin<input type="time" id="te_end" value="10:00"></label>
+      <label class="lb">Pausa no facturable (minutos)<input type="number" id="te_break" min="0" max="720" step="1" value="0"></label>
+    </div>
+    <div class="hour-entry-total"><span>Duración calculada automáticamente</span><b id="te_duration_preview">1,0 h</b></div>
+    <label class="lb">Descripción del trabajo realizado<textarea id="te_description" rows="2" maxlength="500" placeholder="Ej. Reunión de coordinación, configuración, pruebas…"></textarea></label>
+    <div class="row sp" style="margin-top:12px"><span class="muted sm">El registro quedará firmado con tu usuario.</span><button class="btn pri" data-act="timeEntrySave" data-id="${esc(id)}">${ic('check',14)} Registrar horas</button></div>
+    <div class="hour-entry-history"><h3>Registros del periodo</h3>${entries.length ? entries.map(x => `<div class="hour-entry-row"><div><b>${esc(fmtDue(x.date))} · ${esc(x.startTime || '')}${x.endTime ? '–' + esc(x.endTime) : ''} · ${fmtH(x.hours)}</b><div class="muted sm">${x.breakMinutes ? `Pausa ${esc(x.breakMinutes)} min · ` : ''}${esc(x.description || 'Sin descripción')} · ${esc(prettyUser(x.by || ''))}</div></div>${(isAdmin() || norm(x.by) === norm(meName())) ? `<button class="ibtn" data-act="timeEntryDelete" data-id="${esc(id)}" data-entry="${esc(x.id)}" title="Eliminar registro">${ic('trash',14)}</button>` : ''}</div>`).join('') : '<div class="empty">No hay registros de horas para este periodo.</div>'}</div>
+    <p class="muted xs">Los registros se suman a las horas manuales existentes. No se calcula tiempo automáticamente a partir de mensajes de Slack o Zendesk.</p>
+  </div>`);
+}
+
 /* Formulario para incluir tickets que no llegaron desde Zendesk */
 function statusManualModal(id = '') {
   const t = id ? (S.statusManual || []).find(x => String(x.id) === String(id)) : null;
   if (id && !t) return toast('No se encontró el registro manual.', 'err');
-  const r = t ? repOf(t) : { estado: 'En evaluación', area: '', resp: '', hEst: '', hours: {}, sit: '', next: '' };
+  const r = t ? repOf(t) : { estado: 'En evaluación', area: '', resp: '', hEst: '', hours: {}, timeEntries: [], sit: '', next: '' };
   const currentClient = t ? t.client : (UI.st.client && !['*', '__none__'].includes(UI.st.client) ? UI.st.client : '');
   const assigned = myClients();
   const clients = [...new Set([...statusClients(), ...(Array.isArray(assigned) ? assigned : [])])].sort((a, b) => a.localeCompare(b, 'es'));
@@ -2097,7 +2183,7 @@ function statusManualModal(id = '') {
       <label class="lb">Área / Impacto<input id="sm_area" maxlength="120" value="${esc(r.area || '')}" placeholder="Área responsable"></label>
       <label class="lb">Responsable<input id="sm_resp" maxlength="120" value="${esc(r.resp || '')}" placeholder="Nombre del responsable"></label>
       <label class="lb">Horas estimadas<input id="sm_est" type="number" min="0" step="0.5" value="${esc(r.hEst ?? '')}" placeholder="0"></label>
-      <label class="lb">Horas utilizadas · ${esc(UI.st.month)}<input id="sm_hours" type="number" min="0" step="0.5" value="${esc(r.hours && r.hours[UI.st.month] != null ? r.hours[UI.st.month] : '')}" placeholder="0"></label>
+      <label class="lb">Ajuste manual de horas · ${esc(UI.st.month)}<input id="sm_hours" type="number" min="0" step="0.5" value="${esc(r.hours && r.hours[UI.st.month] != null ? r.hours[UI.st.month] : '')}" placeholder="0"></label>
       <label class="lb status-manual-wide">Situación actual<textarea id="sm_sit" rows="3" maxlength="2500" placeholder="Describe el avance actual">${esc(r.sit || '')}</textarea></label>
       <label class="lb status-manual-wide">Próxima acción<textarea id="sm_next" rows="3" maxlength="2500" placeholder="Indica el siguiente paso y quién lo realizará">${esc(r.next || '')}</textarea></label>
     </div>
@@ -2110,13 +2196,17 @@ function statusView() {
   const s = UI.st, clients = statusClients(), { cl, list } = statusList(), m = s.month, edit = s.edit;
   const rows = list.map(t => ({ t, r: repOf(t), d: repDerived(t), est: repEstado(t) }));
   const counts = {}; REP_STATES.forEach(x => counts[x[0]] = 0); rows.forEach(x => counts[x.est]++);
-  const used = rows.reduce((a, x) => a + (parseFloat(x.r.hours[m]) || 0), 0);
+  const used = cl === '*' ? statusClients().reduce((sum, c) => sum + clientHoursUsed(c, m), 0) : (cl !== '__none__' ? clientHoursUsed(cl, m) : 0);
   const estBy = {}; rows.forEach(x => { const c = x.t.client || ''; estBy[c] = (estBy[c] || 0) + (parseFloat(repHoursEst(x.t)) || 0); });
   const estCalc = Object.values(estBy).reduce((a, b) => a + b, 0);
   const estTotal = Object.entries(estBy).reduce((a, [c, v]) => { const o = c ? cfgGet(c).totalEst : ''; return a + (o !== '' && o != null && !isNaN(parseFloat(o)) ? parseFloat(o) : v); }, 0);   // el administrador puede fijar el total por cliente en Ajustes
   const one = cl !== '*' && cl !== '__none__';
-  const bolsa = one ? (parseFloat(cfgGet(cl).bolsa) || 0) : [...new Set(list.map(t => t.client).filter(Boolean))].reduce((a, c) => a + (parseFloat(cfgGet(c).bolsa) || 0), 0);
-  const saldo = bolsa - used;
+  const allPackInfo = statusClients().map(c => hourPackInfo(c, m)).filter(x => x.bag > 0);
+  const bolsa = one ? (parseFloat(cfgGet(cl).bolsa) || 0) : statusClients().reduce((a, c) => a + (parseFloat(cfgGet(c).bolsa) || 0), 0);
+  const saldo = bolsa > 0 ? bolsa - used : null;
+  const aggregateTone = allPackInfo.some(x => x.state === 'exceeded' || x.state === 'limit') ? 'bad' : allPackInfo.some(x => x.state === 'near') ? 'warning' : allPackInfo.length ? 'good' : 'neutral';
+  const aggregateLabel = allPackInfo.length ? `${allPackInfo.filter(x => x.state === 'exceeded').length} excedida(s) · ${allPackInfo.filter(x => x.state === 'limit').length} en límite · ${allPackInfo.filter(x => x.state === 'near').length} próxima(s) · ${allPackInfo.filter(x => x.state === 'normal').length} normal(es)` : 'No hay bolsas configuradas';
+  const packInfo = one ? hourPackInfo(cl, m) : { bag: bolsa, used, remaining: saldo, percent: bolsa > 0 ? Math.min(100, Math.max(0, used / bolsa * 100)) : 0, state: 'aggregate', label: aggregateLabel, tone: aggregateTone };
   const mLabel = new Date(m + '-01T00:00:00').toLocaleDateString('es-PE', { month: 'long', year: 'numeric' });
   const title = cl === '*' ? 'Todos los clientes' : cl === '__none__' ? 'Sin cliente' : cl;
   const fcorte = new Date(s.date + 'T00:00:00').toLocaleDateString('es-PE');
@@ -2136,14 +2226,16 @@ function statusView() {
       <td style="white-space:nowrap">${edit || canEdit() ? `<span class="st-dot" style="background:${repColor(est)}"></span><select class="noprint" data-ch="repField" data-id="${t.id}" data-k="estado" title="Cambiar el estado de este requerimiento"><option value="">Auto · ${esc(repEstado({ ...t, rep: { ...r, estado: '' } }))}</option>${REP_STATES.map(([n]) => `<option ${r.estado === n ? 'selected' : ''}>${n}</option>`).join('')}</select><span class="onlyprint">${esc(est)}</span>` : `<span class="st-dot" style="background:${repColor(est)}"></span>${esc(est)}`}${!t.manualStatus && allGaps(t).length ? `<div class="noprint"><span class="gap" title="${esc(allGaps(t).join(' · '))}">⚠ ${allGaps(t).length} por completar</span></div>` : ''}</td>
       <td>${edit ? `<input type="text" data-ch="repField" data-id="${t.id}" data-k="resp" value="${esc(r.resp)}" placeholder="${esc(d.resp)}">` : respHTML(t)}</td>
       <td class="num">${edit ? `<input type="number" step="0.5" min="0" data-ch="repField" data-id="${t.id}" data-k="hEst" value="${esc(r.hEst)}" placeholder="${zh === null ? 'Por definir' : zh}">` : (e === '' ? 'Por definir' : fmtH(e))}</td>
-      <td class="num">${edit ? `<input type="number" step="0.5" min="0" data-ch="repHours" data-id="${t.id}" value="${esc(r.hours[m] ?? '')}" placeholder="0">` : fmtH(r.hours[m] || 0)}</td>
+      <td class="num">${edit ? `<input type="number" step="0.25" min="0" data-ch="repHours" data-id="${esc(t.id)}" value="${esc(r.hours[m] ?? '')}" placeholder="0" title="Ajuste manual adicional a los registros de tiempo"><div class="muted xs">Ajuste manual</div><b>${fmtH(ticketHoursUsed(t, m))} total</b>` : `${fmtH(ticketHoursUsed(t, m))}<div class="muted xs">${timeEntriesOf(t).filter(x => String(x.date || '').slice(0,7) === m).length} registro(s) de tiempo</div>`}</td>
       <td>${edit ? `<textarea rows="3" data-ch="repField" data-id="${t.id}" data-k="sit" placeholder="${esc(d.sit)}">${esc(r.sit)}</textarea>` : esc(r.sit || d.sit || '—')}</td>
       <td>${edit ? `<textarea rows="3" data-ch="repField" data-id="${t.id}" data-k="next" placeholder="${esc(d.next)}">${esc(r.next)}</textarea>` : esc(r.next || d.next || '—')}</td>
-      <td class="noprint">${canEditModule('status') ? `<button class="ibtn" data-act="clientUpdateEdit" data-id="${esc(t.id)}" title="Preparar Status visible para el cliente">${ic('eye',14)}</button>` : ''}${t.manualStatus
+      <td class="noprint">${canEditModule('status') ? `<button class="ibtn" data-act="timeEntryAdd" data-id="${esc(t.id)}" title="Registrar horas de trabajo">${ic('clock',14)}</button><button class="ibtn" data-act="clientUpdateEdit" data-id="${esc(t.id)}" title="Preparar Status visible para el cliente">${ic('eye',14)}</button>` : ''}${t.manualStatus
         ? (canEditModule('status') ? `<button class="ibtn" data-act="statusManualEdit" data-id="${esc(t.id)}" title="Editar registro">${ic('edit', 14)}</button><button class="ibtn" data-act="statusManualDelete" data-id="${esc(t.id)}" title="Eliminar registro">${ic('trash', 14)}</button>` : '<span class="muted sm">Manual</span>')
         : (isAdmin() ? `<button class="ibtn" data-act="repAI" data-id="${esc(t.id)}" title="Completar situación con IA" ${UI.busy['ai' + t.id] ? 'disabled' : ''}>${ic('spark', 15)}</button>` : '')}</td></tr>`;
   }).join('');
-  const bolsaBox = one && edit ? `<input type="number" step="0.5" min="0" class="st-num" data-ch="cfgField" data-c="${esc(cl)}" data-k="bolsa" value="${esc(cfgGet(cl).bolsa)}" placeholder="0">` : `<b>${fmtH(bolsa).replace(' h', '')}</b>`;
+  const bolsaBox = one && edit && isAdmin() ? `<input type="number" step="0.25" min="0" class="st-num" data-ch="cfgField" data-c="${esc(cl)}" data-k="bolsa" value="${esc(cfgGet(cl).bolsa)}" placeholder="0">` : `<b>${bolsa > 0 ? fmtH(bolsa).replace(' h', '') : 'Sin configurar'}</b>`;
+  const hourTone = packInfo.tone === 'bad' ? 'bad' : packInfo.tone === 'warning' ? 'warning' : packInfo.tone === 'good' ? 'good' : 'neutral';
+  const hourPackBar = `<div class="hour-pack-progress"><div class="hour-pack-track"><span class="${hourTone}" style="width:${packInfo.percent || 0}%"></span></div><div class="row sp"><span class="muted xs">${fmtH(used)} consumidas</span><span class="muted xs">${bolsa > 0 ? fmtH(Math.max(0, saldo)) + ' disponibles' : 'Bolsa no configurada'}</span></div><div class="hour-pack-state ${hourTone}">${esc(packInfo.label)}</div></div>`;
   return `<div class="page stp" style="max-width:1500px">
     <div class="fbar noprint" style="margin-bottom:14px">
       <select data-ch="stSel" data-k="client" style="min-width:220px">${[['*', 'Todos los clientes'], ...clients.map(c => [c, c]), ['__none__', 'Sin cliente']].map(([v, l]) => `<option value="${esc(v)}" ${v === cl ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
@@ -2165,11 +2257,11 @@ function statusView() {
       <div class="st-box"><h3>Control de horas – ${esc(mLabel)}</h3><div class="st-hours">
         <div class="st-h free"><div class="muted sm">Horas libres al mes</div>${bolsaBox}<div class="muted sm">Bolsa mensual contratada</div></div>
         <div class="st-h used"><div class="muted sm">Horas utilizadas este mes</div><b>${fmtH(used).replace(' h', '')}</b><div class="muted sm">Total horas utilizadas</div></div>
-        <div class="st-h bal ${saldo >= 0 ? 'pos' : ''}"><div class="muted sm">Horas disponibles (saldo)</div><b style="color:${saldo >= 0 ? 'var(--green)' : 'var(--red)'}">${fmtH(saldo).replace(' h', '')}</b><div class="muted sm">Saldo restante</div></div></div>
-        <div class="muted sm" style="margin-top:8px">${ic('clock', 13)} La bolsa mensual se renueva cada mes. Las horas utilizadas se guardan por mes.</div></div></div>
+        <div class="st-h bal ${saldo !== null && saldo >= 0 ? 'pos' : ''}"><div class="muted sm">Horas disponibles (saldo)</div><b style="color:${saldo === null ? 'var(--muted)' : saldo >= 0 ? 'var(--green)' : 'var(--red)'}">${saldo === null ? '—' : fmtH(saldo).replace(' h', '')}</b><div class="muted sm">Saldo restante</div></div></div>
+        ${hourPackBar}<div class="muted sm" style="margin-top:8px">${ic('clock', 13)} Consumo calculado sumando los registros de tiempo y los ajustes manuales de todos los requerimientos del cliente. Alertas configuradas a ${one ? fmtH(packInfo.threshold) : '2 h'} del límite.</div></div></div>
     ${(() => { const gl = list.filter(t => !t.manualStatus && allGaps(t).length); return gl.length ? `<details class="noprint gapdet" style="margin-bottom:12px"><summary><b>Por completar (${gl.length} ticket${gl.length > 1 ? 's' : ''})</b> — datos que faltan para que el reporte esté completo</summary><table class="tb"><tbody>${gl.map(t => `<tr class="click" data-act="openTicket" data-id="${t.id}"><td class="num"><b>#${t.id}</b></td><td>${gapChips(t, 6)}</td></tr>`).join('')}</tbody></table></details>` : ''; })()}
     <div class="st-bar">Seguimiento de requerimientos</div>
-    ${rows.length ? `<table class="st-table"><thead><tr><th>N°</th><th>Requerimiento</th><th>Área / Impacto</th><th>Estado</th><th>Responsable de actividades / Dependencia</th><th>Horas estimadas</th><th>Horas utilizadas este mes</th><th>Situación actual</th><th>Próxima acción</th><th class="noprint"></th></tr></thead><tbody>${trs}</tbody></table>` : '<div class="empty">No hay requerimientos para este cliente con estos filtros.</div>'}
+    ${rows.length ? `<table class="st-table"><thead><tr><th>N°</th><th>Requerimiento</th><th>Área / Impacto</th><th>Estado</th><th>Responsable de actividades / Dependencia</th><th>Horas estimadas</th><th>Horas consumidas este mes</th><th>Situación actual</th><th>Próxima acción</th><th class="noprint"></th></tr></thead><tbody>${trs}</tbody></table>` : '<div class="empty">No hay requerimientos para este cliente con estos filtros.</div>'}
     <div class="st-foot"><div class="st-legend">${REP_STATES.map(([n, c]) => `<span><i class="st-dot" style="background:${c}"></i>${n}</span>`).join('')}</div><div class="st-total">Total horas estimadas de los requerimientos: <b>${fmtH(estTotal)}</b>${Math.abs(estTotal - estCalc) > 1e-9 ? ` <span class="muted sm noprint" title="Suma de las horas de los tickets mostrados">(suma de tickets: ${fmtH(estCalc)})</span>` : ''}</div></div></div>`;
 }
 
@@ -3606,6 +3698,7 @@ const ACT = {
     if (['Cerrado', 'Finalizado'].includes(r.estado)) UI.st.closed = true;
     closeModal();
     save(1200);
+    checkHourPackAlerts();
     render();
     toast(id ? 'Registro manual actualizado.' : 'Ticket agregado al Status.');
   },
@@ -3636,7 +3729,7 @@ const ACT = {
   },
   stCopy: async () => {
     const { cl, list } = statusList(), m = UI.st.month;
-    const rows = list.map(t => { const r = repOf(t), d = repDerived(t), e = repHoursEst(t); return [t.ticketNo || (t.manualStatus ? 'Manual' : t.id), tplVars(t).asunto, r.area || d.area, repEstado(t), r.resp || d.resp, e === '' ? 'Por definir' : fmtH(e), fmtH(r.hours[m] || 0), r.sit || d.sit, r.next || d.next]; });
+    const rows = list.map(t => { const r = repOf(t), d = repDerived(t), e = repHoursEst(t); return [t.ticketNo || (t.manualStatus ? 'Manual' : t.id), tplVars(t).asunto, r.area || d.area, repEstado(t), r.resp || d.resp, e === '' ? 'Por definir' : fmtH(e), fmtH(ticketHoursUsed(t, m)), r.sit || d.sit, r.next || d.next]; });
     const th = ['N°', 'Requerimiento', 'Área / Impacto', 'Estado', 'Responsable / Dependencia', 'Horas estimadas', 'Horas utilizadas este mes', 'Situación actual', 'Próxima acción'];
     const html = `<table border="1" cellpadding="4" style="border-collapse:collapse;font-family:Arial;font-size:12px"><tr>${th.map(x => `<th>${x}</th>`).join('')}</tr>${rows.map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</table>`;
     const txt = [th.join('\t'), ...rows.map(r => r.join('\t'))].join('\n');
@@ -3673,6 +3766,36 @@ const ACT = {
   viewEdit: () => viewEditor(),
   viewLevel: d => { curView().level = d.l; save(); render(); },
 };
+
+Object.assign(ACT, {
+  timeEntryAdd: d => timeEntryModal(d.id),
+  timeEntrySave: d => {
+    if (!canEditModule('status')) return toast('No tienes permiso para registrar horas.', 'err');
+    const t = statusRecordById(d.id); if (!t) return toast('No se encontró el ticket o requerimiento.', 'err');
+    const date = String(($('#te_date') || {}).value || '').trim();
+    const startTime = String(($('#te_start') || {}).value || '').trim();
+    const endTime = String(($('#te_end') || {}).value || '').trim();
+    const breakMinutes = Math.max(0, Math.min(720, Math.floor(Number(($('#te_break') || {}).value) || 0)));
+    const description = String(($('#te_description') || {}).value || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date > isoDay(new Date())) return toast('Selecciona una fecha válida, no futura.', 'err');
+    const duration = timeEntryDuration(startTime, endTime, breakMinutes);
+    if (!duration) return toast('La hora de fin debe ser posterior al inicio y la pausa no puede consumir toda la duración.', 'err');
+    if (!description) return toast('Describe brevemente el trabajo realizado.', 'err');
+    const r = repOf(t); r.timeEntries.push({ id: uid(), date, startTime, endTime, breakMinutes, hours: duration.hours, description: description.slice(0, 500), by: meName(), createdAt: Date.now() });
+    auditTicket(t, 'Registró horas trabajadas', `${date} · ${startTime}-${endTime} · pausa ${breakMinutes} min · ${fmtH(duration.hours)} · ${description.slice(0, 180)}`);
+    save(900, 'status'); closeModal(); checkHourPackAlerts(); render(); toast(`Se registraron ${fmtH(duration.hours)} para ${t.client || 'el cliente'}.`);
+  },
+  timeEntryDelete: d => {
+    const t = statusRecordById(d.id); if (!t) return;
+    const r = repOf(t), entry = r.timeEntries.find(x => String(x.id) === String(d.entry));
+    if (!entry) return;
+    if (!isAdmin() && norm(entry.by) !== norm(meName())) return toast('Solo puedes eliminar tus propios registros de horas.', 'err');
+    if (!confirm(`¿Eliminar el registro de ${fmtH(entry.hours)} del ${fmtDue(entry.date)}?`)) return;
+    r.timeEntries = r.timeEntries.filter(x => String(x.id) !== String(d.entry));
+    auditTicket(t, 'Eliminó registro de horas', `${entry.date} · ${fmtH(entry.hours)} · ${entry.by || ''}`);
+    save(900, 'status'); timeEntryModal(d.id); checkHourPackAlerts(); toast('Registro de horas eliminado.');
+  }
+});
 
 const CH = {
   aiMenuAct: el => { UI.aiMenu.acts[el.dataset.k] = el.checked; openAiMenu(); },
@@ -3712,14 +3835,16 @@ const CH = {
     const r = repOf(t);
     if (el.value === '') delete r.hours[UI.st.month];
     else r.hours[UI.st.month] = Math.max(0, parseFloat(el.value) || 0);
-    auditTicket(t, 'Actualizó horas del Status', `${UI.st.month}: ${el.value || 0} h`);
-    save(1200); softRender();
+    auditTicket(t, 'Actualizó ajuste manual de horas del Status', `${UI.st.month}: ${el.value || 0} h`);
+    save(900); checkHourPackAlerts(); softRender();
   },
   cfgField: el => {
-    if (el.dataset.k === 'totalEst' && !isAdmin()) return toast('Solo el administrador puede cambiar este total', 'err');
-    cfgOf(el.dataset.c)[el.dataset.k] = el.value;
-    S.log=(S.log||[]).concat({id:uid(),at:Date.now(),by:meName(),client:el.dataset.c,txt:`Actualizó configuración de cliente · ${el.dataset.k}: ${el.value}`}).slice(-200);
-    save(1200); softRender();
+    if (['totalEst','bolsa','alertAt'].includes(el.dataset.k) && !isAdmin()) return toast('Solo el administrador puede cambiar la bolsa y sus umbrales.', 'err');
+    const key = el.dataset.k, raw = String(el.value || '').trim();
+    if (['bolsa','alertAt'].includes(key) && raw !== '' && (!Number.isFinite(Number(raw)) || Number(raw) < 0)) return toast('Introduce un número válido igual o mayor que cero.', 'err');
+    cfgOf(el.dataset.c)[key] = ['bolsa','alertAt','totalEst'].includes(key) ? (raw === '' ? '' : Math.max(0, Number(raw) || 0)) : raw;
+    S.log=(S.log||[]).concat({id:uid(),at:Date.now(),by:meName(),client:el.dataset.c,txt:`Actualizó configuración de cliente · ${key}: ${raw}`}).slice(-200);
+    save(900); checkHourPackAlerts(); softRender();
   },
   stSel: el => { UI.st[el.dataset.k] = el.value; render(); },
   stChk: el => { UI.st.closed = el.checked; render(); },
@@ -4029,6 +4154,10 @@ document.addEventListener('click', e => {
   const fn = ACT[el.dataset.act]; if (fn) fn(el.dataset, el, e);
 });
 document.addEventListener('input', e => {
+  if (e.target && ['te_start','te_end','te_break'].includes(e.target.id)) {
+    const preview = $('#te_duration_preview');
+    if (preview) { const d = timeEntryDuration($('#te_start')?.value, $('#te_end')?.value, $('#te_break')?.value); preview.textContent = d ? fmtH(d.hours) : 'Revisa el horario'; }
+  }
   const el = e.target.closest('[data-ch="slackSearch"]');
   if (!el) return;
   UI.slackView.q = String(el.value || '');
