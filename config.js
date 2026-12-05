@@ -4,5 +4,5 @@
  * Pega la URL pública exacta de tu Cloudflare Worker, sin barra final.
  */
 window.PM_HUB_CONFIG = Object.freeze({
-  workerUrl: 'https://pm-hub-proxy.micaelaars-il9.workers.dev/'
+  workerUrl: 'https://pm-hub-proxy.micaelaars-il9.workers.dev'
 });
