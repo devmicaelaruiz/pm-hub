@@ -4,7 +4,7 @@
    Web estática (GitHub Pages) + proxy Cloudflare Worker (Zendesk, Slack, IA)
    ===================================================================== */
 
-const VERSION = 'v5.10.4 · Modelo IA seleccionado sin cambios silenciosos';
+const VERSION = 'v5.10.6 · Solo Slack protegido de Zendesk';
 const DEFAULT_WORKER_URL = String((window.PM_HUB_CONFIG && window.PM_HUB_CONFIG.workerUrl) || '').trim().replace(/\/+$/, '');
 
 /* ---------- utilidades ---------- */
@@ -153,8 +153,9 @@ if ((S.settings.settingsVer || 0) < 2) { S.settings.autoAI = false; S.settings.a
 if ((S.settings.settingsVer || 0) < 3) { S.settings.purgeClosed = true; S.settings.settingsVer = 3; }
 // v4: toda operación de IA es explícita y manual. Nunca analizar en segundo plano.
 S.settings.autoAI = false; S.settings.settingsVer = 4;
-let C = { forms: [], fields: [], users: {}, comments: {}, slack: {}, slackMembers: {}, slackUsers: {}, slackDirectory: [], slackDirectoryErr: '', channels: [], workspaceUrl: '', base: '', health: null, allowedTicketIds: null, allowedSlackChannelIds: null, audioMeta: {}, ...loadJSON(LC, {}) };
+let C = { forms: [], fields: [], users: {}, comments: {}, slack: {}, slackMembers: {}, slackUsers: {}, slackDirectory: [], slackDirectoryErr: '', channels: [], workspaceUrl: '', base: '', health: null, allowedTicketIds: null, zendeskTicketIds: null, allowedSlackChannelIds: null, audioMeta: {}, ...loadJSON(LC, {}) };
 // La identidad del propietario siempre se confirma contra /me en el Worker; no se confía en owner guardado en localStorage.
+C.zendeskTicketIds = Array.isArray(C.zendeskTicketIds) ? C.zendeskTicketIds.map(String) : null;
 C.identityVerified = false;
 C.me = null;
 const isSlackOnlyRecord = t => !!(t && (t.slackOnly === true || String(t.id || '').startsWith('slack:') || (String(t.type || '').toLowerCase() === 'slack' && !String(t.ticketNo || '').trim())));
@@ -221,12 +222,12 @@ async function login(url, user, password, remember) {
   C.identityVerified = false; C.me = null;
   if (!previous || previous.user !== j.user) {
     S.tickets = {}; S.statusManual = []; S.clientStatuses = []; S.clientUpdates = []; S.archive = []; S.clientCfg = {}; S.folders = defaults().folders; S.log = []; S.notifications = []; S.notified = {}; S.adminAudit = []; S.customTicketStatuses = []; S.slackNoTicket = []; S.slackSpaces = {}; S.globalPlan = []; S.kpiCatalog = defaults().kpiCatalog; S.kpiMeasurements = []; S.kpiSnapshots = []; S.templates = defaults().templates; S.planTemplate = defaults().planTemplate; S.viewAll = null; S.gone = {};
-    C.forms = []; C.fields = []; C.users = {}; C.base = ''; C.health = null; C.comments = {}; C.slack = {}; C.slackMembers = {}; C.slackUsers = {}; C.slackDirectory = []; C.slackDirectoryErr = ''; C.channels = []; C.workspaceUrl = ''; C.teamId = ''; UI.slackView.selected = ''; UI.slackView.detail = null; UI.slackView.loading = false; UI.slackView.tab = 'channels'; C.allowedTicketIds = null; C.allowedSlackChannelIds = null; C.owedAI = {}; C.aiUse = null; C.me = null; UI.tabs = []; UI.tab = {}; UI.ticketAcl = {}; UI.dailyText = ''; UI.extra = {}; UI.techRes = {};
+    C.forms = []; C.fields = []; C.users = {}; C.base = ''; C.health = null; C.comments = {}; C.slack = {}; C.slackMembers = {}; C.slackUsers = {}; C.slackDirectory = []; C.slackDirectoryErr = ''; C.channels = []; C.workspaceUrl = ''; C.teamId = ''; UI.slackView.selected = ''; UI.slackView.detail = null; UI.slackView.loading = false; UI.slackView.tab = 'channels'; C.allowedTicketIds = null; C.zendeskTicketIds = null; C.allowedSlackChannelIds = null; C.owedAI = {}; C.aiUse = null; C.me = null; UI.tabs = []; UI.tab = {}; UI.ticketAcl = {}; UI.dailyText = ''; UI.extra = {}; UI.techRes = {};
   }
   // Por seguridad, un colaborador nunca debe reutilizar tickets almacenados en el navegador antes de la validación del Worker.
   if (j.owner !== true) {
     S.tickets = {}; S.statusManual = []; S.clientStatuses = []; S.clientUpdates = []; S.adminAudit = []; S.archive = []; S.clientCfg = {}; S.folders = defaults().folders; S.gone = {}; S.log = []; S.notifications = []; S.notified = {}; S.customTicketStatuses = []; S.slackNoTicket = []; S.slackSpaces = {}; S.globalPlan = []; S.kpiCatalog = defaults().kpiCatalog; S.kpiMeasurements = []; S.kpiSnapshots = []; S.templates = defaults().templates; S.planTemplate = defaults().planTemplate; S.viewAll = null;
-    C.forms = []; C.fields = []; C.users = {}; C.base = ''; C.health = null; C.comments = {}; C.slack = {}; C.slackMembers = {}; C.slackUsers = {}; C.slackDirectory = []; C.slackDirectoryErr = ''; C.allowedTicketIds = null; C.allowedSlackChannelIds = null; C.channels = []; UI.slackView.selected = ''; UI.slackView.detail = null; UI.slackView.loading = false; UI.slackView.tab = 'channels'; C.workspaceUrl = ''; C.teamId = ''; C.me = null; UI.tabs = []; UI.tab = {}; UI.ticketAcl = {}; UI.dailyText = ''; UI.extra = {}; UI.techRes = {};
+    C.forms = []; C.fields = []; C.users = {}; C.base = ''; C.health = null; C.comments = {}; C.slack = {}; C.slackMembers = {}; C.slackUsers = {}; C.slackDirectory = []; C.slackDirectoryErr = ''; C.allowedTicketIds = null; C.zendeskTicketIds = null; C.allowedSlackChannelIds = null; C.channels = []; UI.slackView.selected = ''; UI.slackView.detail = null; UI.slackView.loading = false; UI.slackView.tab = 'channels'; C.workspaceUrl = ''; C.teamId = ''; C.me = null; UI.tabs = []; UI.tab = {}; UI.ticketAcl = {}; UI.dailyText = ''; UI.extra = {}; UI.techRes = {};
   }
   // Cada inicio de sesión reconstruye la base compartida desde KV; evita mezclar cachés de cuentas distintas.
   SH.base = null; SH.rev = 0;
@@ -238,7 +239,7 @@ function logout(msg) {
   C.identityVerified = false; C.me = null;
   localStorage.removeItem(SESS);
   try { Object.values(TM).forEach(clearInterval); } catch { }
-  C.comments = {}; C.slack = {}; C.slackMembers = {}; C.slackUsers = {}; C.slackDirectory = []; C.slackDirectoryErr = ''; C.allowedTicketIds = null; C.allowedSlackChannelIds = null; C.channels = []; UI.slackView.selected = ''; UI.slackView.detail = null; UI.slackView.loading = false; UI.slackView.tab = 'channels'; C.health = null;
+  C.comments = {}; C.slack = {}; C.slackMembers = {}; C.slackUsers = {}; C.slackDirectory = []; C.slackDirectoryErr = ''; C.allowedTicketIds = null; C.zendeskTicketIds = null; C.allowedSlackChannelIds = null; C.channels = []; UI.slackView.selected = ''; UI.slackView.detail = null; UI.slackView.loading = false; UI.slackView.tab = 'channels'; C.health = null;
   S.clientStatuses = []; UI.loginMsg = msg || ''; UI.bell = false; UI.route = { v: 'dash', id: 'all' };
   $('#modal').innerHTML = ''; save(); render();
 }
@@ -637,9 +638,11 @@ async function syncZendesk() {
     const kws = S.settings.keywords.split(',').map(s => norm(s).trim()).filter(Boolean);
     const forms = C.forms.filter(f => kws.some(k => norm(f.name).includes(k)));
     if (!forms.length) throw new Error('Ningún formulario de Zendesk contiene: ' + S.settings.keywords);
-    C.allowedTicketIds = null;
+    C.zendeskTicketIds = null;
     const res = await api(`/zd/tickets?forms=${forms.map(f => f.id).join(',')}&solved=${S.settings.includeSolved && !S.settings.purgeClosed ? 1 : 0}`);
-    C.allowedTicketIds = (res.tickets || []).map(t => String(t.id));
+    // /zd/tickets solo contiene tickets Zendesk validados por el Worker.
+    // No reemplaza allowedTicketIds, que también autoriza fichas internas Solo Slack.
+    C.zendeskTicketIds = (res.tickets || []).map(t => String(t.id));
     Object.assign(C.users, res.users || {});
     const first = !Object.keys(S.tickets).length;
     const jobs = [], seen = new Set();
@@ -659,14 +662,19 @@ async function syncZendesk() {
       else if (t.zdSeen !== z.updated_at || !C.comments[id]) jobs.push([id, true]);
       if (t.zdClosed && ['open', 'new', 'pending', 'hold'].includes(z.status)) { t.zdClosed = false; t.readyToClose = !!t.slackArchived; }
     }
-    for (const id of Object.keys(S.tickets)) if (!seen.has(id) && !S.tickets[id].zdClosed) jobs.push([id, true]);   // v2.0: un ticket que ya salió de la lista (resuelto) se consulta aunque su Slack ya esté archivado, para que el cierre automático lo detecte
+    for (const [id, ticket] of Object.entries(S.tickets)) {
+      // Las fichas Solo Slack no existen en Zendesk: no llamar /zd/ticket/slack:CANAL,
+      // porque esa ruta solo admite IDs numéricos y puede devolver 404.
+      if (!String(id).startsWith('slack:') && !isSlackOnlyRecord(ticket) && !seen.has(String(id)) && !ticket.zdClosed) jobs.push([id, true]);
+    }
     await pool(jobs, 3, ([id, notify]) => refreshTicket(id, notify));
     S.lastSync = Date.now(); setSync('', '');
   } catch (e) { setSync('', 'Zendesk: ' + e.message); }
   finally { busy.zd = false; save(); softRender(); }
 }
 async function refreshTicket(id, notify) {
-  const t = S.tickets[id]; if (!t) return;
+  const t = S.tickets[id]; if (!t || isSlackOnlyRecord(t)) return;
+  // Una ficha Solo Slack nunca se consulta ni se elimina mediante Zendesk.
   let d;
   try { d = await api('/zd/ticket/' + id); }
   catch (e) { if (e.status === 403 || e.status === 404) { delete S.tickets[id]; delete C.comments[id]; delete C.slack[id]; UI.tabs = UI.tabs.filter(x => x !== id); if (UI.route.v === 'ticket' && UI.route.id === id) UI.route = { v: 'tickets', id: 'all' }; save(); } throw e; }
@@ -761,10 +769,10 @@ async function syncSlack(force = false) {
       C.allowedSlackChannelIds = C.channels.map(c => String(c.id));
       C.workspaceUrl = ch.workspaceUrl || C.workspaceUrl || '';
       C.teamId = ch.teamId || C.teamId || '';
-      if (ch.workerVersion !== '5.10.4') {
+      if (ch.workerVersion !== '5.10.6') {
         UI.slackErr = ch.workerVersion
-          ? `La URL configurada responde con Worker ${ch.workerVersion}. Despliega el Worker v5.10.4 para respetar el modelo de IA seleccionado; conserva los tokens y la configuración actual.`
-          : 'El Worker no informa su versión. Despliega worker.js v5.10.4; no cambies la API ni los tokens.';
+          ? `La URL configurada responde con Worker ${ch.workerVersion}. Despliega el Worker v5.10.6 para proteger las fichas Solo Slack; conserva los tokens y la configuración actual.`
+          : 'El Worker no informa su versión. Despliega worker.js v5.10.6; no cambies la API ni los tokens.';
       } else UI.slackErr = '';
 
       autoLink();
@@ -795,7 +803,7 @@ async function syncSlack(force = false) {
       // Los colaboradores no consultan /slack/channels ni reciben el directorio global.
       // La lista local se reconstruye exclusivamente con tickets que el Worker ya autorizó.
       const allowedIds = new Set((C.allowedSlackChannelIds || []).map(String));
-      const allowedTicketIds = new Set((C.allowedTicketIds || []).map(String));
+      const allowedTicketIds = new Set([...(C.allowedTicketIds || []), ...(C.zendeskTicketIds || [])].map(String));
       const visibleTickets = Object.values(S.tickets || {}).filter(t =>
         t && t.slackId && (allowedTicketIds.has(String(t.id)) || (isSlackOnlyRecord(t) && allowedIds.has(String(t.slackId))))
       );
@@ -902,15 +910,27 @@ async function refreshSlack(t) {
 function canReadProjectData() { return ['dash','status','cal','owed','pending','daily','ticket','gantt','intake','myTickets'].some(canViewModule); }
 function canReadSlackData() { return canViewModule('slack') || canViewModule('slackSearch') || canViewModule('myTickets'); }
 function canSyncShared() { return ['dash','status','clientStatus','slack','slackSearch','cal','owed','pending','daily','ticket','gantt','ganttUser','kpis','intake','meetings','templates','archive','myTickets'].some(canViewModule); }
-async function syncAll(includeSlack = true) {
-  // Primero actualizar ACL y tickets autorizados. Así un colaborador no consulta canales globales
-  // y su lista se reconstruye desde el estado seguro del Worker antes de leer mensajes.
-  if (!isAdmin() && canSyncShared()) await syncShared(false, 'myTickets');
-  if (canReadProjectData()) await syncZendesk();
-  if (includeSlack && canReadSlackData()) await syncSlack(true);
-  tick();
-  if (isAdmin() && canSyncShared()) setTimeout(syncShared, 500);
-  // IA únicamente bajo demanda; no se programa ninguna ejecución automática.
+async function syncAll(includeSlack = true, forceSlack = true) {
+  // No mostrar un conteo local parcial como si fuera definitivo: primero se valida
+  // el estado compartido, la asignación del cliente y la membresía real de Slack.
+  const showMyTicketsLoading = !isAdmin() && (UI.route.v === 'myTickets' || !UI.myTickets.loaded);
+  if (showMyTicketsLoading) {
+    UI.myTickets.loading = true;
+    softRender();
+  }
+  try {
+    if (!isAdmin() && canSyncShared()) await syncShared(false, 'myTickets', forceSlack);
+    if (canReadProjectData()) await syncZendesk();
+    if (includeSlack && canReadSlackData()) await syncSlack(true);
+    tick();
+    if (isAdmin() && canSyncShared()) setTimeout(syncShared, 500);
+  } finally {
+    if (!isAdmin()) {
+      UI.myTickets.loading = false;
+      UI.myTickets.loaded = true;
+      if (showMyTicketsLoading || UI.route.v === 'myTickets') softRender();
+    }
+  }
 }
 let TM = {};
 function startTimers() {
@@ -1461,7 +1481,7 @@ const UI = {
   st: { client: '', month: isoDay(new Date()).slice(0, 7), date: isoDay(new Date()), types: [], closed: false, edit: false }, slackView: { q: '', selected: '', detail: null, loading: false, tab: 'channels', detailTab: 'activity', privacy: 'all' }, slackSearch: { q: '' }, globalGanttSource: 'all', globalGanttClient: '*', globalGanttScope: 'all', globalGanttTargetUser: '', clientStatusClient: '', gz: 1, nu: { user: '', pass: '' },
   loginMsg: '', loginForm: { url: '', user: '' },
   daily: { scope: 'all' }, pend: { owner: '', type: '', overdue: false }, tplEdit: null, forceMeta: false,
-  ticketAcl: {}, clientMeetings: { client: '' }, myTickets: { q: '' },
+  ticketAcl: {}, clientMeetings: { client: '' }, myTickets: { q: '', loading: false, loaded: false },
   globalGanttMode: 'date', kpiTab: 'dashboard', kpiPeriod: isoDay(new Date()).slice(0,7), kpiClient: '*',
   railCollapsed: !!loadJSON(RAIL_KEY, false),
   navScroll: Math.max(0, Number(loadJSON('pm_hub_nav_scroll_v1', 0)) || 0),
@@ -2073,6 +2093,7 @@ function teamAuditPage() {
   return `<div class="page wide-page"><div class="section-head"><div><h1>Auditoría del equipo</h1><p class="lead">Registro de cambios administrativos en cuentas, permisos y configuración.</p></div><span class="pill p-grey">${items.length} registros</span></div>${teamSubnav('teamAudit')}<div class="card team-audit-card">${items.length?items.map(x=>`<article class="audit-mini"><b>${esc(prettyUser(x.by||'Sistema'))}</b><span>${esc(x.action||'Cambio administrativo')} · ${esc(fmtTS(x.at))}</span><small>${esc(x.detail||'')}</small></article>`).join(''):'<div class="empty">No hay cambios administrativos registrados.</div>'}</div></div>`;
 }
 function myTicketsView() {
+  if (!isAdmin() && UI.myTickets.loading) return `<div class="page wide-page my-tickets-page"><div class="empty"><span class="spin">${ic('refresh',20)}</span><p>Verificando tickets, cliente asignado y membresía actual de Slack…</p><p class="muted sm">La lista aparecerá cuando termine la comprobación segura del Worker.</p></div></div>`;
   if (UI.slackView.loading && UI.slackView.origin === 'myTickets') return `<div class="page wide-page my-tickets-page"><div class="empty"><span class="spin">${ic('refresh',20)}</span><p>Abriendo requerimiento…</p></div></div>`;
 
   const approvedIds = new Set([...(S.slackNoTicket || []).map(String), ...(!isAdmin() ? (C.allowedSlackChannelIds || []).map(String) : []), ...(C.channels || []).filter(c => c.approvedAsSlackTicket === true).map(c => String(c.id))]);
@@ -2118,7 +2139,7 @@ function myTicketsView() {
 
   return `<div class="page wide-page my-tickets-page my-tickets-unified">
     <div class="section-head"><div><h1>Mis tickets</h1><p class="lead">Un solo listado con los requerimientos Zendesk + Slack y los que el administrador autorizó exclusivamente en Slack. Solo aparecen los canales a los que perteneces.</p></div><button class="btn" data-act="refresh">${ic('refresh',14)} Actualizar</button></div>
-    ${UI.slackErr ? `<div class="login-err">${esc(UI.slackErr)}</div>` : ''}
+    ${SH.err ? `<div class="login-err">${esc('No se pudo confirmar la sincronización compartida: ' + SH.err)}</div>` : UI.slackErr ? `<div class="login-err">${esc(UI.slackErr)}</div>` : ''}
     <div class="my-ticket-summary">
       <div class="card"><b>${zendeskCount}</b><span>Zendesk + Slack</span></div>
       <div class="card"><b>${slackOnlyCount}</b><span>Solo Slack</span></div>
@@ -2935,7 +2956,7 @@ function slackView() {
   const filtered = channels.filter(c => (!q || norm(c.name+' '+c.id+' '+(c.topic||'')+' '+(c.purpose||'')).includes(q)) && (privacy==='all' || (privacy==='private' ? c.private : !c.private)));
   const selected = UI.slackView.detail && UI.slackView.detail.channel;
   const body = selected || UI.slackView.loading ? slackChannelDetailHTML() : `<div class="slack-kpis"><div class="card"><b>${channels.length}</b><span>Canales añadidos</span></div><div class="card"><b>${channels.filter(c=>c.private).length}</b><span>Privados</span></div><div class="card"><b>${channels.filter(c=>!c.private).length}</b><span>Públicos</span></div></div>
-    ${UI.slackErr ? `<div class="login-err">${esc(UI.slackErr)}</div>` : ''}
+    ${SH.err ? `<div class="login-err">${esc('No se pudo confirmar la sincronización compartida: ' + SH.err)}</div>` : UI.slackErr ? `<div class="login-err">${esc(UI.slackErr)}</div>` : ''}
     <div class="slack-list-toolbar"><input type="search" data-ch="slackSearch" value="${esc(UI.slackView.q)}" placeholder="Filtrar canales añadidos…" aria-label="Filtrar canales añadidos">
       <select data-ch="slackPrivacy" aria-label="Filtrar privacidad"><option value="all" ${privacy==='all'?'selected':''}>Todos los canales</option><option value="public" ${privacy==='public'?'selected':''}>Públicos</option><option value="private" ${privacy==='private'?'selected':''}>Privados</option></select>
       <span class="muted sm" data-slack-count>${filtered.length} de ${channels.length} canal(es)</span></div>
@@ -3558,7 +3579,8 @@ function moduleForRoute(v = UI.route.v) {
   if (['teamActivity','teamAudit'].includes(v)) return 'team';
   return (v === 'ticket' || v === 'tickets') ? 'ticket' : (MODULE_IDS.includes(v) ? v : 'dash');
 }
-const ticketAllowedBySlack = id => Array.isArray(C.allowedTicketIds) && C.allowedTicketIds.map(String).includes(String(id));
+const ticketAllowedBySlack = id =>
+  [C.allowedTicketIds, C.zendeskTicketIds].some(list => Array.isArray(list) && list.map(String).includes(String(id)));
 const allowedSlackChannelForMe = channelId => !isAdmin() && Array.isArray(C.allowedSlackChannelIds) && C.allowedSlackChannelIds.map(String).includes(String(channelId || ''));
 const canOpenTicket = id => {
   if (isAdmin() || ticketAllowedBySlack(id)) return true;
@@ -3706,9 +3728,13 @@ function clientPicker(sel, ch) {
 function purgeForbidden() {
   if (!isAdmin()) { for (const t of Object.values(S.tickets)) { delete t.ai; delete t.triage; if (t.tech && t.tech.src === 'ia') delete t.tech; } UI.dailyText = ''; UI.techRes = {}; UI.extra = {}; C.owedAI = {}; C.aiUse = null; }
   if (!restricted()) return;
+  const stateAllowed = Array.isArray(C.allowedTicketIds) ? new Set(C.allowedTicketIds.map(String)) : null;
+  const zendeskAllowed = new Set((C.zendeskTicketIds || []).map(String));
+  const slackAllowed = new Set((C.allowedSlackChannelIds || []).map(String));
   for (const [id, t] of Object.entries(S.tickets)) {
-    const ticketDenied = Array.isArray(C.allowedTicketIds) && !C.allowedTicketIds.map(String).includes(String(id));
-    if (ticketDenied) { delete S.tickets[id]; delete C.comments[id]; delete C.slack[id]; UI.tabs = UI.tabs.filter(x => String(x) !== String(id)); }
+    const soloSlackAllowed = isSlackOnlyRecord(t) && slackAllowed.has(String(t.slackId || ''));
+    const ticketDenied = stateAllowed && !stateAllowed.has(String(id)) && !zendeskAllowed.has(String(id)) && !soloSlackAllowed;
+    if (ticketDenied) { delete S.tickets[id]; delete C.comments[id]; delete C.slack[id]; UI.tabs = UI.tabs.filter(x => x !== id); }
   }
   S.archive = (S.archive || []).filter(a => clientOk(a.client));
   for (const c of Object.keys(S.clientCfg || {})) if (!clientOk(c)) delete S.clientCfg[c];
@@ -3815,7 +3841,7 @@ function MODULES_ACCESS_SUMMARY(p) {
 const SH_T = ['client','subject','type','zdStatus','ticketNo','createdAt','updatedAt','zdClosed','steps','reminders','plan','meetings','notes','internal','deliveryManual','dateAsked','rep','ai','triage','requirement','slackId','slackName','slackAuto','slackMatch','slackManualOff','slackOnly','slackOnlyActive','lastSlackTs','slackArchived','slackArchivedReal','slackUnreadable','formName','formId','converted','tech','sumManual','sig','audit','updatedBy','updatedAtAudit','ganttOrderMode','ganttOverrides','statusHistory','closedAt'];
 const SH_TOP = ['folders', 'archive', 'templates', 'clientCfg', 'viewAll', 'statusManual', 'clientStatuses', 'planTemplate', 'clientUpdates', 'adminAudit', 'customTicketStatuses', 'slackNoTicket', 'slackSpaces', 'globalPlan', 'kpiCatalog', 'kpiMeasurements', 'kpiSnapshots'];
 const BASE_K = 'pm_base_v1';
-const SH = { rev: 0, base: null, busy: false, quiet: false, dirty: false, err: '', at: 0, by: '', timer: null };
+const SH = { rev: 0, base: null, busy: false, pending: null, quiet: false, dirty: false, err: '', at: 0, by: '', timer: null };
 const emptyish = v => v == null || v === '' || v === false || (Array.isArray(v) ? !v.length : (typeof v === 'object' && Object.values(v).every(emptyish)));
 const stable = v => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x)) ? Object.keys(x).sort().reduce((o, key) => (o[key] = x[key], o), {}) : x);
 const same = (a, b) => (emptyish(a) && emptyish(b)) || stable(a) === stable(b);
@@ -3908,10 +3934,17 @@ function logChanges(base) {
   const fresh = out.filter(l => !have.has(l.id) && !(S.log || []).some(x => x.by === l.by && x.tid === l.tid && x.txt === l.txt && l.at - x.at < 30 * 60000));
   if (fresh.length) S.log = (S.log || []).concat(fresh).slice(-200);
 }
-async function syncShared(manual, module = moduleForRoute()) {
-  if (!canSyncShared() || !configured() || SH.busy) return;
+async function syncShared(manual, module = moduleForRoute(), forceSlack = false) {
+  if (!canSyncShared() || !configured()) return;
+  if (SH.busy) {
+    if (SH.pending) await SH.pending;
+    if (forceSlack) return syncShared(manual, module, true);
+    return;
+  }
   if (C.health && C.health.kv === false) { SH.err = 'KV no configurado en el Worker'; if (manual) toast(SH.err, 'err'); return; }
   SH.busy = true; SH.quiet = true;
+  let releasePending;
+  SH.pending = new Promise(resolve => { releasePending = resolve; });
   let applied = false, committed = false;
   try {
     let remote = null;
@@ -3920,7 +3953,7 @@ async function syncShared(manual, module = moduleForRoute()) {
       if (SH.base) logChanges(base);
       const local = extractShared();
       if (!remote) {
-        const res = await api('/state?rev=' + (SH.base ? SH.rev : 0));
+        const res = await api('/state?rev=' + (SH.base ? SH.rev : 0) + (forceSlack ? '&refreshSlack=1' : ''));
         if (Array.isArray(res.allowedTicketIds)) {
           C.allowedTicketIds = res.allowedTicketIds.map(String);
           const allowed = new Set(res.allowedTicketIds.map(String));
@@ -3959,7 +3992,9 @@ async function syncShared(manual, module = moduleForRoute()) {
     SH.quiet = false;
     persistLocal();
     if (dirty) kvSoon(module, 1200);
-    if (applied || manual) softRender();
+    if (applied || manual || (!isAdmin() && UI.route.v === 'myTickets')) softRender();
+    if (releasePending) releasePending();
+    SH.pending = null;
   }
 }
 function saveBase(rev, data) { SH.rev = rev; SH.base = { rev, data: JSON.parse(JSON.stringify(data)) }; try { localStorage.setItem(BASE_K, JSON.stringify(SH.base)); } catch (e) { /* sin espacio: la próxima vez se vuelve a unir todo */ } }
@@ -4422,7 +4457,7 @@ const ACT = {
   calWho: d => { UI.cal.who = UI.cal.who === d.w ? '' : d.w; render(); },
   calClear: () => { UI.cal.who = ''; UI.cal.area = ''; render(); },
   closeTab: d => { UI.tabs = UI.tabs.filter(x => x !== d.id); if (UI.route.v === 'ticket' && UI.route.id === d.id) UI.route = { v: canViewModule('dash') ? 'dash' : routeForModule((PM_MODULES.find(x => canViewModule(x.id)) || { id: 'dash' }).id), id: 'all' }; render(); },
-  refresh: () => { UI.forceMeta = true; syncAll(true); },
+  refresh: () => { UI.forceMeta = true; syncAll(true, true); },
   refreshOne: async d => { const t = T_(d.id); try { await refreshTicket(d.id, true); if (t.slackId) await refreshSlack(t); } catch (e) { toast(e.message, 'err'); } save(); render(); },
   /* dashboards */
   newFolder: () => { const n = prompt('Nombre de la carpeta (ej: Autónoma, Proyectos 2026)'); if (n && n.trim()) { S.folders.push({ id: uid(), name: n.trim(), open: true, dashboards: [] }); save(); render(); } },
@@ -5470,19 +5505,20 @@ window.addEventListener('beforeunload', e => { flushSave(); if (REC.on) { e.prev
   // Nunca mostrar una caché administrativa anterior a una cuenta colaboradora.
   if (session() && C.identityVerified && !isAdmin()) {
     S.tickets = {}; S.statusManual = []; S.clientStatuses = []; S.clientUpdates = []; S.adminAudit = []; S.archive = []; S.clientCfg = {}; S.folders = defaults().folders; S.gone = {}; S.log = []; S.notifications = []; S.slackNoTicket = []; S.slackSpaces = {}; S.globalPlan = []; S.kpiCatalog = []; S.kpiMeasurements = []; S.kpiSnapshots = [];
-    C.comments = {}; C.slack = {}; C.slackMembers = {}; C.slackUsers = {}; C.slackDirectory = []; C.slackDirectoryErr = ''; C.allowedTicketIds = null; C.allowedSlackChannelIds = null; C.channels = []; UI.slackView.selected = ''; UI.slackView.detail = null; UI.slackView.loading = false; UI.slackView.tab = 'channels'; C.workspaceUrl = ''; C.teamId = ''; UI.tabs = []; UI.tab = {}; UI.ticketAcl = {}; UI.dailyText = ''; UI.extra = {}; UI.techRes = {};
+    C.comments = {}; C.slack = {}; C.slackMembers = {}; C.slackUsers = {}; C.slackDirectory = []; C.slackDirectoryErr = ''; C.allowedTicketIds = null; C.zendeskTicketIds = null; C.allowedSlackChannelIds = null; C.channels = []; UI.slackView.selected = ''; UI.slackView.detail = null; UI.slackView.loading = false; UI.slackView.tab = 'channels'; C.workspaceUrl = ''; C.teamId = ''; UI.tabs = []; UI.tab = {}; UI.ticketAcl = {}; UI.dailyText = ''; UI.extra = {}; UI.techRes = {};
   }
   if (session() && C.identityVerified && !canViewModule(moduleForRoute())) {
     const first = PM_MODULES.find(x => canViewModule(x.id));
     UI.route = first ? { v: routeForModule(first.id), id: 'all' } : { v: 'myTickets', id: 'all' };
   }
+  if (session() && C.identityVerified && !isAdmin() && UI.route.v === 'myTickets') UI.myTickets.loading = true;
   render(); startTimers();
   if (configured() && session()) {
     await loadHealth();
     loadAiModels(true);
     startTimers();
-    if (canSyncShared()) await syncShared();
-    await syncAll(true);
+    if (canSyncShared() && isAdmin()) await syncShared();
+    await syncAll(true, true);
   }
   tick();
 })();
