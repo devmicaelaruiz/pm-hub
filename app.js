@@ -4,7 +4,7 @@
    Web estática (GitHub Pages) + proxy Cloudflare Worker (Zendesk, Slack, IA)
    ===================================================================== */
 
-const VERSION = 'v5.9 · accesos Slack por membresía y tickets unificados';
+const VERSION = 'v5.10 · Mis tickets unificados, acceso Slack y Gantt personal';
 const DEFAULT_WORKER_URL = String((window.PM_HUB_CONFIG && window.PM_HUB_CONFIG.workerUrl) || '').trim().replace(/\/+$/, '');
 
 /* ---------- utilidades ---------- */
@@ -154,6 +154,9 @@ if ((S.settings.settingsVer || 0) < 3) { S.settings.purgeClosed = true; S.settin
 // v4: toda operación de IA es explícita y manual. Nunca analizar en segundo plano.
 S.settings.autoAI = false; S.settings.settingsVer = 4;
 let C = { forms: [], fields: [], users: {}, comments: {}, slack: {}, slackMembers: {}, slackUsers: {}, slackDirectory: [], slackDirectoryErr: '', channels: [], workspaceUrl: '', base: '', health: null, allowedTicketIds: null, allowedSlackChannelIds: null, audioMeta: {}, ...loadJSON(LC, {}) };
+// La identidad del propietario siempre se confirma contra /me en el Worker; no se confía en owner guardado en localStorage.
+C.identityVerified = false;
+C.me = null;
 const isSlackOnlyRecord = t => !!(t && (t.slackOnly === true || String(t.id || '').startsWith('slack:') || (String(t.type || '').toLowerCase() === 'slack' && !String(t.ticketNo || '').trim())));
 
 function auditTicket(t, action, detail = '') {
@@ -215,6 +218,7 @@ async function login(url, user, password, remember) {
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || ('Error ' + r.status));
   const previous = session();
+  C.identityVerified = false; C.me = null;
   if (!previous || previous.user !== j.user) {
     S.tickets = {}; S.statusManual = []; S.clientStatuses = []; S.clientUpdates = []; S.archive = []; S.clientCfg = {}; S.folders = defaults().folders; S.log = []; S.notifications = []; S.notified = {}; S.adminAudit = []; S.customTicketStatuses = []; S.slackNoTicket = []; S.slackSpaces = {}; S.globalPlan = []; S.kpiCatalog = defaults().kpiCatalog; S.kpiMeasurements = []; S.kpiSnapshots = []; S.templates = defaults().templates; S.planTemplate = defaults().planTemplate; S.viewAll = null; S.gone = {};
     C.forms = []; C.fields = []; C.users = {}; C.base = ''; C.health = null; C.comments = {}; C.slack = {}; C.slackMembers = {}; C.slackUsers = {}; C.slackDirectory = []; C.slackDirectoryErr = ''; C.channels = []; C.workspaceUrl = ''; C.teamId = ''; UI.slackView.selected = ''; UI.slackView.detail = null; UI.slackView.loading = false; UI.slackView.tab = 'channels'; C.allowedTicketIds = null; C.allowedSlackChannelIds = null; C.owedAI = {}; C.aiUse = null; C.me = null; UI.tabs = []; UI.tab = {}; UI.ticketAcl = {}; UI.dailyText = ''; UI.extra = {}; UI.techRes = {};
@@ -228,9 +232,10 @@ async function login(url, user, password, remember) {
   SH.base = null; SH.rev = 0;
   try { localStorage.removeItem(BASE_K); } catch {}
   localStorage.setItem(SESS, JSON.stringify({ token: j.token, exp: j.exp, user: j.user, role: j.role || 'editor', roleName: j.roleName || '', profile: j.profile || '', permissions: j.permissions || null, clients: j.clients || '*', ai: j.ai !== false, owner: j.owner === true }));
-  S.settings.workerUrl = DEFAULT_WORKER_URL || url; save();
+  S.settings.workerUrl = DEFAULT_WORKER_URL || url; persistLocal();
 }
 function logout(msg) {
+  C.identityVerified = false; C.me = null;
   localStorage.removeItem(SESS);
   try { Object.values(TM).forEach(clearInterval); } catch { }
   C.comments = {}; C.slack = {}; C.slackMembers = {}; C.slackUsers = {}; C.slackDirectory = []; C.slackDirectoryErr = ''; C.allowedTicketIds = null; C.allowedSlackChannelIds = null; C.channels = []; UI.slackView.selected = ''; UI.slackView.detail = null; UI.slackView.loading = false; UI.slackView.tab = 'channels'; C.health = null;
@@ -679,10 +684,33 @@ async function refreshTicket(id, notify) {
 }
 
 /* ---------- sincronización Slack ---------- */
+function isSlackOnlyApproved(channelId) {
+  const id = String(channelId || '');
+  if (!id) return false;
+  if (isAdmin()) {
+    return (S.slackNoTicket || []).map(String).includes(id)
+      || (C.channels || []).some(c => String(c.id) === id && c.approvedAsSlackTicket === true);
+  }
+  // Para colaboradores, esta lista solo la entrega stateViewSecure después de validar cliente,
+  // membresía real del usuario, aprobación administrativa y acceso del bot.
+  return allowedSlackChannelForMe(id);
+}
 async function refreshSlackOnlyTicket(ticketId, forceFull = false) {
-  const t = S.tickets[String(ticketId)];
-  if (!t || !isSlackOnlyRecord(t) || t.slackOnlyActive === false) throw new Error('Este ticket solo Slack no está activo.');
-  const channel = C.channels.find(c => String(c.id) === String(t.slackId));
+  const rawId = String(ticketId || '');
+  const recordId = rawId.startsWith('slack:') ? rawId : slackOnlyRecordId(rawId);
+  let t = S.tickets[recordId] || S.tickets[rawId];
+  const channelId = String((t && t.slackId) || (recordId.startsWith('slack:') ? recordId.slice(6) : ''));
+  if (!isSlackOnlyApproved(channelId)) throw new Error('Este requerimiento ya no está aprobado o no tienes acceso al canal.');
+  if (!t || !isSlackOnlyRecord(t)) throw new Error('No se encontró la ficha interna de este canal. Actualiza Mis tickets.');
+  // Una marca «inactiva» antigua no debe invalidar una aprobación vigente del administrador.
+  if (t.slackOnlyActive === false) t.slackOnlyActive = true;
+  if (!t.client) {
+    const space = (S.slackSpaces || {})[channelId] || {};
+    const assigned = slackSpaceClient(space, t, C.channels.find(c => String(c.id) === channelId));
+    if (assigned) t.client = assigned;
+  }
+  if (!t.client) throw new Error('El administrador debe asignar un cliente a este canal antes de abrir el seguimiento.');
+  const channel = C.channels.find(c => String(c.id) === channelId);
   if (channel && channel.is_member === false) throw new Error('El bot de PM Hub no puede leer este canal. Invítalo al canal y actualiza Slack.');
   // El Worker vuelve a validar la membresía real; no bloqueamos un ticket autorizado por falta de caché local.
   const priorMessages = Array.isArray(C.slack[t.id]) ? C.slack[t.id] : [];
@@ -690,7 +718,7 @@ async function refreshSlackOnlyTicket(ticketId, forceFull = false) {
   const last = forceFull || !priorMessages.length ? '0' : localLast;
   const oldest = last !== '0' ? '&oldest=' + encodeURIComponent(last) : '';
   const limit = last === '0' ? 250 : 100;
-  const j = await api('/slack/history?channel=' + encodeURIComponent(t.slackId) + '&limit=' + limit + oldest);
+  const j = await api('/slack/history?channel=' + encodeURIComponent(channelId) + '&limit=' + limit + oldest);
   if (j.missing) throw new Error('Slack no devolvió actividad para este canal.');
   const users = j.users || {};
   const messages = (Array.isArray(j.messages) ? j.messages : [])
@@ -725,10 +753,10 @@ async function syncSlack(force = false) {
       C.allowedSlackChannelIds = C.channels.map(c => String(c.id));
       C.workspaceUrl = ch.workspaceUrl || C.workspaceUrl || '';
       C.teamId = ch.teamId || C.teamId || '';
-      if (ch.workerVersion !== '5.9') {
+      if (ch.workerVersion !== '5.10') {
         UI.slackErr = ch.workerVersion
-          ? `La URL configurada responde con Worker ${ch.workerVersion}. Despliega el Worker v5.9 para aplicar los permisos nuevos; conserva los tokens y la configuración actual de Slack.`
-          : 'El Worker no informa su versión. Despliega worker.js v5.9; no cambies la API ni el token de Slack.';
+          ? `La URL configurada responde con Worker ${ch.workerVersion}. Despliega el Worker v5.10 para aplicar los permisos nuevos; conserva los tokens y la configuración actual de Slack.`
+          : 'El Worker no informa su versión. Despliega worker.js v5.10; no cambies la API ni el token de Slack.';
       } else UI.slackErr = '';
 
       autoLink();
@@ -760,7 +788,9 @@ async function syncSlack(force = false) {
       // La lista local se reconstruye exclusivamente con tickets que el Worker ya autorizó.
       const allowedIds = new Set((C.allowedSlackChannelIds || []).map(String));
       const allowedTicketIds = new Set((C.allowedTicketIds || []).map(String));
-      const visibleTickets = Object.values(S.tickets || {}).filter(t => t && t.slackId && allowedTicketIds.has(String(t.id)));
+      const visibleTickets = Object.values(S.tickets || {}).filter(t =>
+        t && t.slackId && (allowedTicketIds.has(String(t.id)) || (isSlackOnlyRecord(t) && allowedIds.has(String(t.slackId))))
+      );
       const byChannel = new Map();
       for (const t of visibleTickets) {
         const id = String(t.slackId);
@@ -789,7 +819,10 @@ async function syncSlack(force = false) {
     }
 
     const linked = Object.values(S.tickets).filter(t => t.slackId && !isSlackOnlyRecord(t) && (isAdmin() || ticketAllowedBySlack(t.id)));
-    const slackOnly = Object.values(S.tickets).filter(t => isSlackOnlyRecord(t) && t.slackOnlyActive !== false && (isAdmin() || ticketAllowedBySlack(t.id)));
+    const slackOnly = Object.values(S.tickets).filter(t =>
+      isSlackOnlyRecord(t) && (t.slackOnlyActive !== false || isSlackOnlyApproved(t.slackId))
+      && (isAdmin() || ticketAllowedBySlack(t.id) || allowedSlackChannelForMe(t.slackId))
+    );
     await pool(linked, 2, async t => {
       try { await refreshSlack(t); }
       catch (e) { t.slackUnreadable = true; if (isAdmin()) console.warn('No se pudo actualizar Slack vinculado', t.id, e.message); }
@@ -1189,10 +1222,20 @@ function zdItems(t) {
 function ticketItems(t, includeUnscheduled = false) {
   const out = zdItems(t), dv = deliveryOf(t), overrides = t.ganttOverrides || {};
   if (dv && dv.src === 'manual') out.push({ id: 'man:' + t.id, kind: 'entregable', title: 'Cierre del proyecto', start: dv.date || '', end: dv.date || '', area: 'Proyectos', who: '', done: false, src: 'manual', main: true });
-  (t.plan || []).forEach(p => out.push({ id: p.id, kind: p.kind || 'tarea', title: p.text, start: p.start || p.end || '', end: p.end || p.start || '', area: p.area || '', who: p.who || '', done: !!p.done, status: p.status || '', order: Number(p.order || 0), updatedBy:p.updatedBy||'', updatedAt:p.updatedAt||0, doneAt:p.doneAt||0, src: 'plan' }));
+  (t.plan || []).forEach(p => out.push({
+    id: p.id, kind: p.kind || 'tarea', title: p.text, start: p.start || p.end || '', end: p.end || p.start || '',
+    area: p.area || '', who: p.who || '', assignedUser: p.assignedUser || p.assignedTo || p.assigneeUser || '',
+    assignee: p.assignee || '', owner: p.owner || p.ownerUser || '', responsible: p.responsible || p.responsibleUser || '',
+    done: !!p.done, status: p.status || '', order: Number(p.order || 0), updatedBy:p.updatedBy||'', updatedAt:p.updatedAt||0, doneAt:p.doneAt||0, src: 'plan'
+  }));
   (t.steps || []).forEach(s => {
     const e = s.due ? s.due.slice(0, 10) : '';
-    out.push({ id: s.id, kind: 'tarea', title: s.text, start: (s.start || e || '').slice(0, 10), end: e, area: s.area || '', who: s.who || '', done: !!s.done, status: s.done ? 'Completado' : '', updatedBy:s.updatedBy||'', updatedAt:s.updatedAt||0, doneAt:s.doneAt||0, src: 'paso', owner: s.owner });
+    out.push({
+      id: s.id, kind: 'tarea', title: s.text, start: (s.start || e || '').slice(0, 10), end: e,
+      area: s.area || '', who: s.who || '', assignedUser: s.assignedUser || s.assignedTo || s.assigneeUser || '',
+      assignee: s.assignee || '', owner: s.owner || s.ownerUser || '', responsible: s.responsible || s.responsibleUser || '',
+      done: !!s.done, status: s.done ? 'Completado' : '', updatedBy:s.updatedBy||'', updatedAt:s.updatedAt||0, doneAt:s.doneAt||0, src: 'paso'
+    });
   });
   const ag = agentName(t);
   const list = out.map((i, n) => {
@@ -1410,9 +1453,10 @@ const UI = {
 };
 
 function go(v, id) {
-  if (!isAdmin() && ['slack','slackSearch'].includes(v)) { toast('La búsqueda y administración de canales Slack está reservada al administrador principal. Tus requerimientos autorizados están en Mis tickets.', 'err'); return; }
+  if (!isAdmin() && v === 'tickets') { UI.route = { v: 'myTickets', id: 'all' }; UI.bell = false; render(); return; }
+  if (!isAdmin() && ['slack','slackSearch'].includes(v)) { UI.route = { v: 'myTickets', id: 'all' }; UI.bell = false; render(); return toast('Los canales Slack se administran únicamente desde la cuenta administradora. Tus requerimientos están en Mis tickets.'); }
   if (v === 'ticket' && !canOpenTicket(id)) { toast('Este ticket no está disponible: debes pertenecer a su canal de Slack.', 'err'); return; }
-  if (!canViewModule(moduleForRoute(v)) && !(v === 'ticket' && ticketAllowedBySlack(id))) {
+  if (!canViewModule(moduleForRoute(v)) && !(v === 'ticket' && canOpenTicket(id))) {
     toast(`No tienes acceso al módulo ${moduleLabel(moduleForRoute(v))}.`, 'err');
     return;
   }
@@ -1479,7 +1523,7 @@ function railHTML() {
     { v: 'team', icon: 'settings', label: 'Equipo y accesos', group: 'ADMINISTRACIÓN' },
     { v: 'teamActivity', icon: 'clock', label: 'Actividad reciente del equipo', group: 'ADMINISTRACIÓN' },
     { v: 'teamAudit', icon: 'file', label: 'Auditoría del equipo', group: 'ADMINISTRACIÓN' },
-  ].filter(x => (isAdmin() || !['slackSearch','slack'].includes(x.v)) && canViewModule(moduleForRoute(x.v)) && (isAdmin() || x.v !== 'ganttUser'));
+  ].filter(x => (isAdmin() || !['slackSearch','slack','tickets','ganttUser'].includes(x.v)) && canViewModule(moduleForRoute(x.v)));
   let last = '';
   const links = nav.map(x => {
     const heading = x.group !== last ? `<div class="nav-group">${x.group}</div>` : '';
@@ -1525,7 +1569,7 @@ function bellHTML() {
 }
 function viewHTML() {
   const mod = moduleForRoute();
-  if (!canViewModule(mod)) return `<div class="page access-denied"><div class="access-icon">${ic('alert', 28)}</div><h1>Acceso restringido</h1><p class="lead">Tu perfil no tiene permiso para abrir ${esc(moduleLabel(mod))}. Solicita este módulo al administrador.</p></div>`;
+  if (!canViewModule(mod) && !(UI.route.v === 'ticket' && canOpenTicket(UI.route.id))) return `<div class="page access-denied"><div class="access-icon">${ic('alert', 28)}</div><h1>Acceso restringido</h1><p class="lead">Tu perfil no tiene permiso para abrir ${esc(moduleLabel(mod))}. Solicita este módulo al administrador.</p></div>`;
   if (!configured() && UI.route.v !== 'settings') return `<div class="page"><h1>Bienvenido</h1><p class="lead">Conecta primero el Worker (Zendesk, Slack e IA). Toma 10 minutos y es gratis.</p><button class="btn pri" data-act="nav" data-v="settings">Ir a Ajustes</button></div>`;
   const ro = canEdit() ? '' : `<div class="ro-banner">Modo consulta en ${esc(moduleLabel(mod))}: puedes revisar, filtrar y copiar, pero no modificar este módulo.</div>`;
   const noAi = '';
@@ -1701,8 +1745,14 @@ function ganttUserRecord(userName = meName()) {
 }
 function ganttAssignedTo(item, userName = meName()) {
   const u = ganttUserRecord(userName);
-  const aliases = [userName, prettyUser(userName), u.displayName, String(u.displayName||'').split(/\\s+/)[0], u.email, u.slackUserId].filter(Boolean).map(cmp);
-  const assigned = [item.assignedUser, item.who, item.assignee, item.owner, item.responsible].filter(Boolean).map(cmp);
+  const aliases = [
+    userName, prettyUser(userName), u.displayName, String(u.displayName || '').split(/\s+/)[0],
+    u.name, u.email, u.slackUserId
+  ].filter(Boolean).map(cmp);
+  const assigned = [
+    item.assignedUser, item.assignedTo, item.assigneeUser, item.assignedEmail, item.assignedSlackUserId,
+    item.who, item.assignee, item.owner, item.ownerUser, item.responsible, item.responsibleUser
+  ].filter(Boolean).map(cmp);
   return assigned.some(x => aliases.includes(x));
 }
 function globalGanttUserView() {
@@ -1733,7 +1783,7 @@ function globalGanttView(scope = 'all', targetUser = '') {
       <td>${global ? `<input class="mini" data-ch="globalPlanField" data-id="${esc(p.id)}" data-k="project" value="${esc(p.project)}">` : link}</td>
       <td>${global ? `<input class="mini" data-ch="globalPlanField" data-id="${esc(p.id)}" data-k="area" value="${esc(p.area)}">` : editableTicket ? `<input class="mini" data-ch="globalTicketItemField" data-id="${esc(p.recordId)}" data-item="${esc(p.id)}" data-k="area" value="${esc(p.area||'')}">` : esc(p.area||'—')}</td>
       <td>${global ? `<input class="mini" data-ch="globalPlanField" data-id="${esc(p.id)}" data-k="who" value="${esc(p.who)}">` : editableTicket ? `<input class="mini" data-ch="globalTicketItemField" data-id="${esc(p.recordId)}" data-item="${esc(p.id)}" data-k="who" value="${esc(p.who||'')}">` : esc(p.who || 'Por asignar')}</td>
-      <td>${global && scope !== 'user' && canEditModule('gantt') ? `<select class="mini" data-ch="globalPlanField" data-id="${esc(p.id)}" data-k="assignedUser"><option value="">Sin asignar</option>${ganttUsers.map(u=>`<option value="${esc(u.user)}" ${String(p.assignedUser||'')===String(u.user)?'selected':''}>${esc(u.displayName||prettyUser(u.user))}</option>`).join('')}</select>` : esc(p.assignedUser ? (ganttUsers.find(u=>u.user===p.assignedUser)?.displayName||prettyUser(p.assignedUser)) : '—')}</td>
+      <td>${global && scope !== 'user' && canEditModule('gantt') ? `<select class="mini" data-ch="globalPlanField" data-id="${esc(p.id)}" data-k="assignedUser"><option value="">Sin asignar</option>${ganttUsers.map(u=>`<option value="${esc(u.user)}" ${String(p.assignedUser||'')===String(u.user)?'selected':''}>${esc(u.displayName||prettyUser(u.user))}</option>`).join('')}</select>` : editableTicket ? `<select class="mini" data-ch="globalTicketItemField" data-id="${esc(p.recordId)}" data-item="${esc(p.id)}" data-k="assignedUser"><option value="">Sin asignar</option>${ganttUsers.map(u=>`<option value="${esc(u.user)}" ${String(p.assignedUser||'')===String(u.user)?'selected':''}>${esc(u.displayName||prettyUser(u.user))}</option>`).join('')}</select>` : esc(p.assignedUser ? (ganttUsers.find(u=>u.user===p.assignedUser)?.displayName||prettyUser(p.assignedUser)) : '—')}</td>
       <td>${global ? `<input type="date" class="mini" data-ch="globalPlanField" data-id="${esc(p.id)}" data-k="start" value="${esc(p.start)}">` : editableTicket ? `<input type="date" class="mini" data-ch="globalTicketItemField" data-id="${esc(p.recordId)}" data-item="${esc(p.id)}" data-k="start" value="${esc(p.start||'')}">` : esc(p.start ? fmtDue(p.start) : '—')}</td>
       <td>${global ? `<input type="date" class="mini" data-ch="globalPlanField" data-id="${esc(p.id)}" data-k="end" value="${esc(p.end)}">` : editableTicket ? `<input type="date" class="mini" data-ch="globalTicketItemField" data-id="${esc(p.recordId)}" data-item="${esc(p.id)}" data-k="end" value="${esc(p.end||'')}">` : esc(p.end ? fmtDue(p.end) : '—')}</td>
       <td>${global ? `<select class="mini" data-ch="globalPlanField" data-id="${esc(p.id)}" data-k="status">${['Por iniciar','En curso','Esperando cliente','En espera','Bloqueado','En revisión','Completado'].map(v=>`<option ${state===v?'selected':''}>${v}</option>`).join('')}</select>` : editableTicket ? `<select class="mini" data-ch="globalTicketItemField" data-id="${esc(p.recordId)}" data-item="${esc(p.id)}" data-k="status">${['Por iniciar','En curso','Esperando cliente','En espera','Bloqueado','En revisión','Completado'].map(v=>`<option value="${v}" ${state===v?'selected':''}>${v}</option>`).join('')}</select>` : esc(state)}${p.updatedBy?`<div class="muted xs">Editado por ${esc(prettyUser(p.updatedBy))} · ${esc(fmtTS(p.updatedAt))}</div>`:''}</td>
@@ -1997,11 +2047,15 @@ function teamAuditPage() {
 function myTicketsView() {
   if (UI.slackView.loading && UI.slackView.origin === 'myTickets') return `<div class="page wide-page my-tickets-page"><div class="empty"><span class="spin">${ic('refresh',20)}</span><p>Abriendo requerimiento…</p></div></div>`;
 
-  const approvedIds = new Set([...(S.slackNoTicket || []).map(String), ...(C.allowedSlackChannelIds || []).map(String), ...(C.channels || []).filter(c => c.approvedAsSlackTicket === true).map(c => String(c.id))]);
+  const approvedIds = new Set([...(S.slackNoTicket || []).map(String), ...(!isAdmin() ? (C.allowedSlackChannelIds || []).map(String) : []), ...(C.channels || []).filter(c => c.approvedAsSlackTicket === true).map(c => String(c.id))]);
   const records = filterTickets({}, true).filter(t => {
     const channelId = String(t.slackId || '').trim();
     if (!channelId) return false;
-    if (isSlackOnlyRecord(t)) return t.slackOnlyActive !== false && approvedIds.has(channelId) && (isAdmin() || ticketAllowedBySlack(t.id));
+    if (isSlackOnlyRecord(t)) {
+      const workerAllowed = isAdmin() || ticketAllowedBySlack(t.id) || allowedSlackChannelForMe(channelId);
+      if (workerAllowed && approvedIds.has(channelId) && t.slackOnlyActive === false) t.slackOnlyActive = true;
+      return t.slackOnlyActive !== false && approvedIds.has(channelId) && workerAllowed;
+    }
     return isAdmin() || ticketAllowedBySlack(t.id);
   });
   const q = norm(UI.myTickets.q || '');
@@ -2044,7 +2098,7 @@ function myTicketsView() {
 function viewBody() {
   switch (UI.route.v) {
     case 'ticket': return S.tickets[UI.route.id] ? ticketView(S.tickets[UI.route.id]) : '<div class="empty">Ticket no encontrado</div>';
-    case 'tickets': return ticketsView();
+    case 'tickets': return isAdmin() ? ticketsView() : myTicketsView();
     case 'myTickets': return myTicketsView();
     case 'portfolio': return portfolioView();
     case 'gantt': return isAdmin() ? globalGanttView(UI.globalGanttScope === 'user' ? 'user' : 'all', UI.globalGanttTargetUser || meName()) : globalGanttUserView();
@@ -2099,7 +2153,7 @@ function filterTickets(f, includeSlackOnly = false) {
   return Object.values(S.tickets).filter(t => {
     if (isSlackOnlyRecord(t) && !includeSlackOnly) return false;
     if (!showTicket(t)) return false;
-    const aclAllowed = !isAdmin() && ticketAllowedBySlack(t.id);
+    const aclAllowed = !isAdmin() && (ticketAllowedBySlack(t.id) || (isSlackOnlyRecord(t) && allowedSlackChannelForMe(t.slackId)));
     // Los colaboradores solo ven tickets autorizados por el Worker tras comprobar
     // membresía real en el canal de Slack asociado. La asignación de cliente no basta.
     if (!isAdmin() && !aclAllowed) return false;
@@ -2132,7 +2186,7 @@ function ticketView(t) {
   } else {
     allowedTabs = ['seg','conv','access','history'];
     if (canViewModule('gantt')) allowedTabs.push('gantt');
-    if (canViewModule('slack')) allowedTabs.push('slack');
+    if (canViewModule('slack') || ticketAllowedBySlack(t.id) || allowedSlackChannelForMe(t.slackId)) allowedTabs.push('slack');
     if (canViewModule('meetings')) allowedTabs.push('meet');
     if (canViewModule('templates')) allowedTabs.push('tpl');
   }
@@ -2849,7 +2903,7 @@ function slackView() {
     <div class="slack-list-toolbar"><input type="search" data-ch="slackSearch" value="${esc(UI.slackView.q)}" placeholder="Filtrar canales añadidos…" aria-label="Filtrar canales añadidos">
       <select data-ch="slackPrivacy" aria-label="Filtrar privacidad"><option value="all" ${privacy==='all'?'selected':''}>Todos los canales</option><option value="public" ${privacy==='public'?'selected':''}>Públicos</option><option value="private" ${privacy==='private'?'selected':''}>Privados</option></select>
       <span class="muted sm" data-slack-count>${filtered.length} de ${channels.length} canal(es)</span></div>
-    <div class="slack-channel-grid">${filtered.map(c=>`<article class="slack-channel-card" data-channel-name="${esc(norm(c.name + ' ' + c.id + ' ' + (c.topic || '') + ' ' + (c.purpose || '')))}"><div class="row sp"><div class="slack-hash">#</div><span class="pill ${c.private?'p-cliente':'p-grey'}">${c.private?'Privado':'Público'}</span></div><h3>#${esc(c.name)}</h3><p class="muted sm">${Number(c.num_members||0)} integrante(s) · ${c.is_member === false ? 'Bot no invitado' : 'Bot con acceso'} · ${esc(slackSpaceClient((S.slackSpaces || {})[String(c.id)] || {}, S.tickets[slackOnlyRecordId(c.id)], c) || 'Cliente sin asignar')}</p><div class="row sp"><span class="muted xs">${c.created ? 'Creado ' + esc(new Date(c.created*1000).toLocaleDateString('es-PE')) : 'Canal Slack'}</span><span class="row">${c.is_member === false ? `<span class="muted xs">Invita al bot para abrir</span>` : `<button class="btn sm pri" data-act="openSlackOnlyTicket" data-id="${esc(slackOnlyRecordId(c.id))}">Abrir ticket</button>`}${isAdmin() ? `<button class="btn sm danger" data-act="slackChannelRemove" data-id="${esc(c.id)}" title="Desactivar ticket solo Slack">${ic('x',13)}</button>` : ''}</span></div></article>`).join('') || (C.channels.length ? '<div class="empty">No has activado tickets solo Slack todavía. Ve a «Slack - Buscar canales», asigna un cliente y activa los canales que deban tener seguimiento en PM Hub.</div>' : '<div class="empty">No hay canales cargados. Pulsa «Actualizar» en la barra superior para consultar Slack.</div>')}<div class="empty" data-slack-empty hidden>No hay canales que coincidan con los filtros.</div></div>
+    <div class="slack-channel-grid">${filtered.map(c=>`<article class="slack-channel-card" data-channel-name="${esc(norm(c.name + ' ' + c.id + ' ' + (c.topic || '') + ' ' + (c.purpose || '')))}"><div class="row sp"><div class="slack-hash">#</div><span class="pill ${c.private?'p-cliente':'p-grey'}">${c.private?'Privado':'Público'}</span></div><h3>#${esc(c.name)}</h3><p class="muted sm">${Number(c.num_members||0)} integrante(s) · ${c.is_member === false ? 'Bot no invitado' : 'Bot con acceso'} · ${esc(slackSpaceClient((S.slackSpaces || {})[String(c.id)] || {}, S.tickets[slackOnlyRecordId(c.id)], c) || 'Cliente sin asignar')}</p><div class="row sp"><span class="muted xs">${c.created ? 'Creado ' + esc(new Date(c.created*1000).toLocaleDateString('es-PE')) : 'Canal Slack'}</span><span class="row">${c.is_member === false ? `<span class="muted xs">Invita al bot para abrir</span>` : !slackSpaceClient((S.slackSpaces || {})[String(c.id)] || {}, S.tickets[slackOnlyRecordId(c.id)], c) ? `<button class="btn sm pri" data-act="slackChannelAssign" data-id="${esc(c.id)}">Asignar cliente</button>` : `<button class="btn sm pri" data-act="openSlackOnlyTicket" data-id="${esc(slackOnlyRecordId(c.id))}">Abrir ticket</button>`}${isAdmin() ? `<button class="btn sm danger" data-act="slackChannelRemove" data-id="${esc(c.id)}" title="Desactivar ticket solo Slack">${ic('x',13)}</button>` : ''}</span></div></article>`).join('') || (C.channels.length ? '<div class="empty">No has activado tickets solo Slack todavía. Ve a «Slack - Buscar canales», asigna un cliente y activa los canales que deban tener seguimiento en PM Hub.</div>' : '<div class="empty">No hay canales cargados. Pulsa «Actualizar» en la barra superior para consultar Slack.</div>')}<div class="empty" data-slack-empty hidden>No hay canales que coincidan con los filtros.</div></div>
     <p class="muted xs slack-access-note">Esta lista contiene canales activados por el administrador como tickets de seguimiento independientes. PM Hub crea una ficha interna, pero no crea ni modifica tickets en Zendesk.</p>`;
   return `<div class="page wide-page slack-unlinked-page"><div class="section-head"><div><h1>Slack · Tickets solo Slack</h1><p class="lead">Canales que el administrador activó como tickets de seguimiento independientes de Zendesk.</p></div><button class="btn" data-act="slackRefresh">${ic('refresh',14)} Actualizar canales</button></div>${body}</div>`;
 }
@@ -2869,9 +2923,9 @@ function slackSearchView() {
       const record = S.tickets[recordId];
       const client = slackSpaceClient((S.slackSpaces || {})[String(c.id)] || {}, record, c);
       const ready = !!(record && isSlackOnlyRecord(record) && record.slackOnlyActive !== false && client);
-      const action = approved ? 'openSlackOnlyTicket' : 'slackChannelOpen';
-      const actionId = approved ? recordId : String(c.id);
-      const actionLabel = approved ? (ready ? 'Abrir ticket' : 'Reparar / abrir') : 'Ver canal';
+      const action = approved ? (client ? 'openSlackOnlyTicket' : 'slackChannelAssign') : 'slackChannelOpen';
+      const actionId = approved ? (client ? recordId : String(c.id)) : String(c.id);
+      const actionLabel = approved ? (client ? (ready ? 'Abrir ticket' : 'Reparar ficha') : 'Asignar cliente') : 'Ver canal';
       const stateLabel = approved ? (ready ? 'Ticket activo' : (client ? 'Aprobado · recuperar ficha' : 'Aprobado · asignar cliente')) : '';
       return `<article class="slack-channel-card slack-all-channel-card" data-channel-name="${esc(norm(c.name+' '+c.id+' '+(c.topic||'')+' '+(c.purpose||'')))}"><div class="row sp"><div class="slack-hash">#</div><span class="pill ${c.private?'p-cliente':'p-grey'}">${c.private?'Privado':'Público'}</span></div><h3>#${esc(c.name)}</h3><p class="muted sm">${esc(c.topic || c.purpose || (Number(c.num_members||0) + ' integrante(s)'))} · ${c.is_member === false ? 'Bot no invitado' : 'Bot con acceso'}</p><div class="row sp"><span class="muted xs">${c.created ? 'Creado '+new Date(c.created*1000).toLocaleDateString('es-PE') : 'Canal Slack'}</span><span class="row">${isAdmin() && canEditModule(moduleForRoute()) ? (c.is_member === false ? `<span class="pill p-grey">Invita al bot</span>` : approved ? `<span class="pill p-green">${stateLabel}</span>` : `<button class="btn sm pri" data-act="slackChannelAdd" data-id="${esc(c.id)}">${ic('plus',13)} Activar ticket</button>`) : (approved ? `<span class="pill p-green">Aprobado</span>` : `<span class="pill p-grey">Solo consulta</span>`)}${c.is_member === false ? `<span class="muted xs">Sin acceso del bot</span>` : `<button class="btn sm" data-act="${action}" data-id="${esc(actionId)}">${actionLabel}</button>`}</span></div></article>`;
     }).join('')||'<div class="empty">No hay canales de Slack que coincidan con los filtros y permisos actuales.</div>'}<div class="empty" data-slack-all-empty hidden>No hay canales que coincidan con la búsqueda.</div></div>`;
@@ -2981,22 +3035,27 @@ async function openSlackOnlyWorkspace(ticketId) {
     catch (e) { console.warn('No se pudo sincronizar la ficha recuperada de Slack:', e); }
     t = S.tickets[recordId] || t;
   } else {
-    if (!t) {
-      try { await syncShared(false, 'slack'); } catch {}
-      t = S.tickets[recordId] || null;
+    // Revalidar desde el Worker cada apertura: no depender de una ficha local antigua ni de un permiso en caché.
+    try { await syncShared(false, 'myTickets'); } catch (e) {
+      return toast('No se pudo validar tu acceso al requerimiento: ' + e.message, 'err');
     }
+    t = S.tickets[recordId] || t;
     const allowedChannel = Array.isArray(C.allowedSlackChannelIds) && C.allowedSlackChannelIds.map(String).includes(channelId);
     if (!t || !isSlackOnlyRecord(t) || (!ticketAllowedBySlack(recordId) && !allowedChannel)) {
       return toast('Este requerimiento no está autorizado para tu cuenta. Actualiza Mis tickets o solicita al administrador que revise tu membresía de Slack.', 'err');
     }
-    if (t.slackOnlyActive === false) {
+    if (t.slackOnlyActive === false && allowedChannel) {
+      t.slackOnlyActive = true;
+      persistLocal();
+    } else if (t.slackOnlyActive === false) {
       return toast('El administrador desactivó este requerimiento Slack.', 'err');
     }
   }
 
-  if (!t || !isSlackOnlyRecord(t) || t.slackOnlyActive === false) {
-    return toast('No se pudo recuperar la ficha del canal. Usa «Reparar aprobaciones» en Slack - Buscar canales.', 'err');
+  if (!t || !isSlackOnlyRecord(t) || (t.slackOnlyActive === false && !isSlackOnlyApproved(channelId))) {
+    return toast('No se pudo recuperar la ficha del canal. Comprueba que siga aprobada y que tenga un cliente asignado.', 'err');
   }
+  if (t.slackOnlyActive === false && isSlackOnlyApproved(channelId)) t.slackOnlyActive = true;
   if (!isAdmin() && !ticketAllowedBySlack(recordId) && !(Array.isArray(C.allowedSlackChannelIds) && C.allowedSlackChannelIds.map(String).includes(channelId))) {
     return toast('No perteneces al canal Slack asociado o ya no está autorizado.', 'err');
   }
@@ -3429,20 +3488,27 @@ const meName = () => (session() || {}).user || '';
 const inits = n => String(n || '?').split(/[\s._-]+/).filter(Boolean).slice(0, 2).map(x => x[0].toUpperCase()).join('') || '?';
 const prettyUser = u => String(u || '').replace(/[._-]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 const roleName = () => (session() || {}).roleName || ROLE_LABEL[role()] || 'Usuario';
-const isOwner = () => { const s = session() || {}; return s.owner === true; };
+const isOwner = () => !!(C.identityVerified && C.me && C.me.user === meName() && C.me.owner === true);
 const isAdmin = () => isOwner();
 const moduleLabel = id => id === 'myTickets' ? 'Mis tickets' : ((PM_MODULES.find(x => x.id === id) || {}).label || id);
 function moduleForRoute(v = UI.route.v) {
-  if (v === 'slackSearch') return canViewModule('slack') ? 'slack' : 'slackSearch';
+  if (v === 'slackSearch') return isAdmin() ? 'slackSearch' : 'myTickets';
+  if (v === 'slack') return isAdmin() ? 'slack' : 'myTickets';
+  if (v === 'ticket') return (!isAdmin() && !canViewModule('ticket')) ? 'myTickets' : 'ticket';
   if (v === 'portfolio') return 'status'; // Vista consolidada: reutiliza los permisos y el alcance de Status por cliente.
-  if (v === 'tickets') return 'ticket';
+  if (v === 'tickets') return isAdmin() ? 'ticket' : 'myTickets';
   if (v === 'myTickets') return 'myTickets';
   if (['teamActivity','teamAudit'].includes(v)) return 'team';
   return (v === 'ticket' || v === 'tickets') ? 'ticket' : (MODULE_IDS.includes(v) ? v : 'dash');
 }
 const ticketAllowedBySlack = id => Array.isArray(C.allowedTicketIds) && C.allowedTicketIds.map(String).includes(String(id));
-const canOpenTicket = id => isAdmin() || ticketAllowedBySlack(id);
-function routeForModule(id) { return id === 'ticket' ? 'tickets' : id; }
+const allowedSlackChannelForMe = channelId => !isAdmin() && Array.isArray(C.allowedSlackChannelIds) && C.allowedSlackChannelIds.map(String).includes(String(channelId || ''));
+const canOpenTicket = id => {
+  if (isAdmin() || ticketAllowedBySlack(id)) return true;
+  const t = S.tickets[String(id)];
+  return !!(isSlackOnlyRecord(t) && allowedSlackChannelForMe(t.slackId));
+};
+function routeForModule(id) { return id === 'ticket' ? (isAdmin() ? 'tickets' : 'myTickets') : id; }
 function makePermissions(viewIds = MODULE_IDS, editIds = [], aiIds = []) {
   const modules = {};
   MODULE_IDS.forEach(id => modules[id] = { view: viewIds.includes(id), edit: editIds.includes(id) });
@@ -3593,23 +3659,36 @@ function purgeForbidden() {
 
 /* ---------- equipo, presencia y usuarios ---------- */
 UI.um = { users: [], kv: true, loaded: false, cred: null, err: '', createOpen: false, resetTarget: '', draft: { user: '', displayName: '', email: '', profile: 'pm', clients: [], role: 'editor', roleName: 'Project Manager', permissions: profDef('pm').permissions, allClients: false, slackUserId: '' }, edit: null };
-async function loadMe() {
+async function loadMe(options = {}) {
   try {
-    const j = await api('/me'); C.me = j;
+    const j = await api('/me');
+    C.me = j;
+    C.identityVerified = true;
     const s = session();
-    if (s && (s.role !== j.role || s.user !== j.user || s.owner !== j.owner || JSON.stringify(s.clients) !== JSON.stringify(j.clients) || s.ai !== j.ai || JSON.stringify(s.permissions) !== JSON.stringify(j.permissions) || s.roleName !== j.roleName)) {
+    if (s && (s.role !== j.role || s.user !== j.user || s.owner !== j.owner || JSON.stringify(s.clients) !== JSON.stringify(j.clients) || s.ai !== j.ai || JSON.stringify(s.permissions) !== JSON.stringify(j.permissions) || s.roleName !== j.roleName || s.profile !== j.profile)) {
       Object.assign(s, { role: j.role, user: j.user, owner: j.owner === true, clients: j.clients, ai: j.ai, permissions: j.permissions || null, roleName: j.roleName || '', profile: j.profile || s.profile });
       localStorage.setItem(SESS, JSON.stringify(s));
     }
-    purgeForbidden();
-    if (!canViewModule(moduleForRoute())) {
-      const first = PM_MODULES.find(x => canViewModule(x.id));
-      if (first) UI.route = { v: routeForModule(first.id), id: 'all' };
-      else if (canViewModule('myTickets')) UI.route = { v: 'myTickets', id: 'all' };
+    // Si el servidor confirma que no es propietario, elimina cualquier identidad administrativa antigua del navegador.
+    if (j.owner !== true) {
+      UI.slackErr = '';
+      if (/búsqueda global de canales Slack está reservada/i.test(String(UI.err || ''))) UI.err = '';
     }
-    save();
-    softRender();
-  } catch (e) { /* Worker antiguo sin /me */ }
+    if (!options.defer) {
+      purgeForbidden();
+      if (!canViewModule(moduleForRoute())) {
+        const first = PM_MODULES.find(x => canViewModule(x.id));
+        if (first) UI.route = { v: routeForModule(first.id), id: 'all' };
+        else if (canViewModule('myTickets')) UI.route = { v: 'myTickets', id: 'all' };
+      }
+      save();
+      softRender();
+    }
+    return true;
+  } catch (e) {
+    // Nunca se concede privilegio de administrador usando una sesión local sin validar.
+    return false;
+  }
 }
 async function loadUsers(forceSlackRefresh = false) {
   try { const j = await api('/users'); UI.um.users = j.users || []; UI.um.kv = j.kv !== false; UI.um.loaded = true; UI.um.err = ''; }
@@ -4242,7 +4321,12 @@ const ACT = {
     try { await login(url, user, pass, rem); }
     catch (e) { UI.loginMsg = e.message; return render(); }
     UI.loginMsg = ''; render(); startTimers();
-    await loadHealth(); loadAiModels(true); await loadMe(); startTimers(); if (canSyncShared()) await syncShared(); await syncAll(true);
+    const verified = await loadMe({ defer: true });
+    if (!verified) { logout('No se pudo verificar tu cuenta con el servidor. Inicia sesión nuevamente.'); return; }
+    await loadHealth(); loadAiModels(true);
+    if (canSyncShared()) await syncShared();
+    purgeForbidden(); softRender();
+    startTimers(); await syncAll(true);
   },
   logout: () => { if (confirm('¿Cerrar sesión? Se borra de este navegador la caché de mensajes; tus pendientes y notas se conservan.')) logout('Sesión cerrada.'); },
   nav: d => go(d.v, d.id),
@@ -5265,12 +5349,27 @@ window.addEventListener('beforeunload', e => { flushSave(); if (REC.on) { e.prev
 
 /* ---------- arranque ---------- */
 (async function init() {
-  // Nunca mostrar una caché anterior de tickets a un colaborador antes de que el Worker vuelva a validar su acceso.
-  if (session() && !isAdmin()) {
-    S.tickets = {}; S.statusManual = []; S.clientStatuses = []; S.clientUpdates = []; S.adminAudit = []; S.archive = []; S.clientCfg = {}; S.folders = defaults().folders; S.gone = {}; S.log = []; S.notifications = [];
-    C.comments = {}; C.slack = {}; C.slackMembers = {}; C.slackUsers = {}; C.slackDirectory = []; C.slackDirectoryErr = ''; C.allowedTicketIds = null; C.allowedSlackChannelIds = null; C.channels = []; UI.slackView.selected = ''; UI.slackView.detail = null; UI.slackView.loading = false; UI.slackView.tab = 'channels'; C.workspaceUrl = ''; C.teamId = ''; C.me = null; UI.tabs = []; UI.tab = {}; UI.ticketAcl = {}; UI.dailyText = ''; UI.extra = {}; UI.techRes = {};
+  // Primero se consulta /me. El menú y las funciones administrativas no confían en el owner guardado en el navegador.
+  if (configured() && session()) {
+    const verified = await loadMe({ defer: true });
+    if (!verified) { logout('No se pudo verificar tu cuenta con el servidor. Inicia sesión nuevamente.'); return; }
+  }
+  // Nunca mostrar una caché administrativa anterior a una cuenta colaboradora.
+  if (session() && C.identityVerified && !isAdmin()) {
+    S.tickets = {}; S.statusManual = []; S.clientStatuses = []; S.clientUpdates = []; S.adminAudit = []; S.archive = []; S.clientCfg = {}; S.folders = defaults().folders; S.gone = {}; S.log = []; S.notifications = []; S.slackNoTicket = []; S.slackSpaces = {}; S.globalPlan = []; S.kpiCatalog = []; S.kpiMeasurements = []; S.kpiSnapshots = [];
+    C.comments = {}; C.slack = {}; C.slackMembers = {}; C.slackUsers = {}; C.slackDirectory = []; C.slackDirectoryErr = ''; C.allowedTicketIds = null; C.allowedSlackChannelIds = null; C.channels = []; UI.slackView.selected = ''; UI.slackView.detail = null; UI.slackView.loading = false; UI.slackView.tab = 'channels'; C.workspaceUrl = ''; C.teamId = ''; UI.tabs = []; UI.tab = {}; UI.ticketAcl = {}; UI.dailyText = ''; UI.extra = {}; UI.techRes = {};
+  }
+  if (session() && C.identityVerified && !canViewModule(moduleForRoute())) {
+    const first = PM_MODULES.find(x => canViewModule(x.id));
+    UI.route = first ? { v: routeForModule(first.id), id: 'all' } : { v: 'myTickets', id: 'all' };
   }
   render(); startTimers();
-  if (configured()) { await loadHealth(); loadAiModels(true); await loadMe(); startTimers(); if (canSyncShared()) await syncShared(); await syncAll(true); }
+  if (configured() && session()) {
+    await loadHealth();
+    loadAiModels(true);
+    startTimers();
+    if (canSyncShared()) await syncShared();
+    await syncAll(true);
+  }
   tick();
 })();
