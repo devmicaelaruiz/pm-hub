@@ -4,7 +4,7 @@
    Web estática (GitHub Pages) + proxy Cloudflare Worker (Zendesk, Slack, IA)
    ===================================================================== */
 
-const VERSION = 'v5.10.2 · Mis tickets, vínculo Slack y Gantt personal';
+const VERSION = 'v5.10.4 · Modelo IA seleccionado sin cambios silenciosos';
 const DEFAULT_WORKER_URL = String((window.PM_HUB_CONFIG && window.PM_HUB_CONFIG.workerUrl) || '').trim().replace(/\/+$/, '');
 
 /* ---------- utilidades ---------- */
@@ -276,8 +276,13 @@ async function ai(system, user, { json = true, tries = 1, module = moduleForRout
   for (let i = 0; i < tries; i++) {
     try {
       const st = S.settings, pv = st.aiProvider || 'auto';
-      const body = { system, user, json, module, provider: pv, model: pv === 'gemini' ? st.geminiModel : pv === 'groq' ? st.groqModel : '' };
+      const requestedModel = pv === 'gemini' ? String(st.geminiModel || '').trim() : pv === 'groq' ? String(st.groqModel || '').trim() : '';
+      const body = { system, user, json, module, provider: pv, model: requestedModel };
       const r = await api('/ai', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      // A provider must never silently answer with a different model than the one selected.
+      if (requestedModel && r.model && r.model !== requestedModel) {
+        throw new Error(`El Worker respondió con ${r.model}, aunque seleccionaste ${requestedModel}. No se aceptó esa respuesta. Despliega worker.js v5.10.4 y vuelve a intentar.`);
+      }
       C.aiLast = { provider: r.provider, model: r.model, at: Date.now() };
       { const dk = isoDay(new Date()); C.aiUse = C.aiUse && C.aiUse.day === dk ? C.aiUse : { day: dk, n: 0 }; C.aiUse.n++; }
       return r.text;
@@ -756,10 +761,10 @@ async function syncSlack(force = false) {
       C.allowedSlackChannelIds = C.channels.map(c => String(c.id));
       C.workspaceUrl = ch.workspaceUrl || C.workspaceUrl || '';
       C.teamId = ch.teamId || C.teamId || '';
-      if (ch.workerVersion !== '5.10') {
+      if (ch.workerVersion !== '5.10.4') {
         UI.slackErr = ch.workerVersion
-          ? `La URL configurada responde con Worker ${ch.workerVersion}. Despliega el Worker v5.10 para aplicar los permisos nuevos; conserva los tokens y la configuración actual de Slack.`
-          : 'El Worker no informa su versión. Despliega worker.js v5.10; no cambies la API ni el token de Slack.';
+          ? `La URL configurada responde con Worker ${ch.workerVersion}. Despliega el Worker v5.10.4 para respetar el modelo de IA seleccionado; conserva los tokens y la configuración actual.`
+          : 'El Worker no informa su versión. Despliega worker.js v5.10.4; no cambies la API ni los tokens.';
       } else UI.slackErr = '';
 
       autoLink();
@@ -2612,7 +2617,7 @@ function aiModelCard() {
   const list = (arr, cur, def) => [opt('', cur, 'Automático (' + (def || 'el mejor disponible') + ')'), ...(arr || []).map(m => opt(m, cur))].join('') + (cur && !(arr || []).includes(cur) ? opt(cur, cur, cur + ' (no listado)') : '');
   const gem = pv === 'gemini', grq = pv === 'groq';
   return `<div class="card stack" style="margin-bottom:16px"><h3>Modelo de IA</h3>
-    <div class="muted sm">Solo se ofrecen modelos de la capa gratuita (Gemini Flash / Flash-Lite y los de Groq); los «Pro» o de pago quedan fuera. Si un modelo está saturado («alta demanda») el Worker prueba solo el siguiente gratuito.</div>
+    <div class="muted sm">Solo se ofrecen modelos Gemini Flash / Flash-Lite y los modelos de Groq disponibles para tu llave. Si eliges un modelo concreto, PM Hub usa exactamente ese modelo y no lo sustituye en silencio. Solo el modo Automático puede probar otro modelo disponible.</div>
     <div class="row wrap" style="gap:16px;align-items:flex-end">
       <div style="min-width:180px"><label class="lb">Proveedor</label><select data-ch="aiProv"><option value="auto" ${pv === 'auto' ? 'selected' : ''}>Automático (Groq → Gemini)</option><option value="groq" ${grq ? 'selected' : ''}>Solo Groq</option><option value="gemini" ${gem ? 'selected' : ''}>Solo Gemini</option></select></div>
       ${gem ? `<div style="min-width:240px"><label class="lb">Modelo Gemini</label><select data-ch="aiModel" data-k="geminiModel">${list(M && M.gemini, s.geminiModel, M && M.defaults.gemini)}</select></div>` : ''}
@@ -4325,8 +4330,16 @@ async function owedAdvice() {
 /* ---------- selector rápido de modelo (barra superior) ---------- */
 async function loadAiModels(quiet) {
   if (!isOwner() || !configured() || !hasAnyAI() || (C.health && !C.health.ai)) return;
-  try { C.aiModels = await api('/ai/models'); save(); render(); if (!quiet) toast(`Modelos: ${C.aiModels.gemini.length} Gemini · ${C.aiModels.groq.length} Groq`); }
-  catch (e) { if (!quiet) toast(e.status === 404 ? 'Tu Worker es antiguo: sube el worker.js nuevo para listar modelos.' : e.message, 'err'); }
+  try {
+    C.aiModels = await api('/ai/models');
+    save(); render();
+    const pv = S.settings.aiProvider || 'auto';
+    const selected = pv === 'gemini' ? String(S.settings.geminiModel || '').trim() : pv === 'groq' ? String(S.settings.groqModel || '').trim() : '';
+    const available = pv !== 'auto' && selected && Array.isArray(C.aiModels[pv]) ? C.aiModels[pv] : [];
+    if (selected && available.length && !available.includes(selected)) {
+      toast(`El modelo guardado ${selected} no aparece entre los modelos disponibles para esta llave. No lo cambié automáticamente; selecciona uno de la lista.`, 'err');
+    } else if (!quiet) toast(`Modelos: ${C.aiModels.gemini.length} Gemini · ${C.aiModels.groq.length} Groq`);
+  } catch (e) { if (!quiet) toast(e.status === 404 ? 'Tu Worker es antiguo: sube el worker.js v5.10.4 para listar modelos.' : e.message, 'err'); }
 }
 function aiPickerHTML() {
   if (!configured() || !canAI(moduleForRoute()) || (C.health && !C.health.ai)) return '';
@@ -4337,8 +4350,8 @@ function aiPickerHTML() {
   const has = new Set(['auto']);
   const add = (p, arr, nm) => { if (!arr || !arr.length) return; opts += `<optgroup label="${nm}">` + o(p + '|', nm + ' · automático') + arr.map(m => o(p + '|' + m, m)).join('') + '</optgroup>'; has.add(p + '|'); arr.forEach(m => has.add(p + '|' + m)); };
   if (M) { add('gemini', M.gemini, 'Gemini'); add('groq', M.groq, 'Groq'); }
-  if (!has.has(cur)) opts += o(cur, cur.replace('|', ' · ') || cur);
-  return `<label class="aipick" title="Modelo de IA (solo gratuitos). Si uno está saturado, elige otro.">${ic('spark', 13)}<select data-ch="aiQuick">${opts}</select>${M ? '' : `<button class="btn sm" data-act="aiModels" title="Cargar modelos disponibles">${ic('refresh', 12)}</button>`}</label>`;
+  if (!has.has(cur)) opts += o(cur, (cur.replace('|', ' · ') || cur) + (M ? ' · no aparece en la lista actual' : ' · lista pendiente'));
+  return `<label class="aipick" title="Modelo de IA. Un modelo seleccionado se respeta exactamente; Automático puede usar un modelo de respaldo.">${ic('spark', 13)}<select data-ch="aiQuick">${opts}</select>${M ? '' : `<button class="btn sm" data-act="aiModels" title="Cargar modelos disponibles">${ic('refresh', 12)}</button>`}</label>`;
 }
 
 /* =====================================================================
