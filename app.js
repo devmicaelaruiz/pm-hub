@@ -4,7 +4,7 @@
    Web estática (GitHub Pages) + proxy Cloudflare Worker (Zendesk, Slack, IA)
    ===================================================================== */
 
-const VERSION = 'v5.8 · reparación de conexión y sincronización Slack';
+const VERSION = 'v5.9 · accesos Slack por membresía y tickets unificados';
 const DEFAULT_WORKER_URL = String((window.PM_HUB_CONFIG && window.PM_HUB_CONFIG.workerUrl) || '').trim().replace(/\/+$/, '');
 
 /* ---------- utilidades ---------- */
@@ -718,51 +718,88 @@ async function syncSlack(force = false) {
   if (C.health && !C.health.slack) { UI.slackErr = 'Slack no está configurado en el Worker (falta la variable SLACK_TOKEN).'; UI.slackView.loading = false; softRender(); return; }
   busy.sl = true; UI.slackView.loading = true; setSync('Slack…');
   try {
-    const ch = await api('/slack/channels?refresh=' + (force ? '1' : '0'));
-    C.channels = Array.isArray(ch.channels) ? ch.channels : []; C.allowedSlackChannelIds = C.channels.map(c => String(c.id)); C.workspaceUrl = ch.workspaceUrl || ''; C.teamId = ch.teamId || '';
-    if (ch.workerVersion !== '5.8') {
-      UI.slackErr = ch.workerVersion
-        ? `La URL configurada responde con Worker ${ch.workerVersion}. Despliega el Worker v5.8 del paquete para reparar las fichas; no cambies la API ni el token de Slack.`
-        : 'La URL configurada responde con un Worker anterior o sin versión. Despliega primero worker.js v5.8; no cambies la API ni el token de Slack.';
+    if (isAdmin()) {
+      // Solo la administradora consulta el directorio global de canales y decide cuáles activar.
+      const ch = await api('/slack/channels?refresh=' + (force ? '1' : '0'));
+      C.channels = Array.isArray(ch.channels) ? ch.channels : [];
+      C.allowedSlackChannelIds = C.channels.map(c => String(c.id));
+      C.workspaceUrl = ch.workspaceUrl || C.workspaceUrl || '';
+      C.teamId = ch.teamId || C.teamId || '';
+      if (ch.workerVersion !== '5.9') {
+        UI.slackErr = ch.workerVersion
+          ? `La URL configurada responde con Worker ${ch.workerVersion}. Despliega el Worker v5.9 para aplicar los permisos nuevos; conserva los tokens y la configuración actual de Slack.`
+          : 'El Worker no informa su versión. Despliega worker.js v5.9; no cambies la API ni el token de Slack.';
+      } else UI.slackErr = '';
+
+      autoLink();
+      const serverApprovedIds = C.channels.filter(c => c.approvedAsSlackTicket === true).map(c => String(c.id));
+      if (serverApprovedIds.length) S.slackNoTicket = [...new Set([...(S.slackNoTicket || []).map(String), ...serverApprovedIds])];
+
+      let migratedSlackOnly = false;
+      const approvedIds = new Set([...(S.slackNoTicket || []).map(String), ...serverApprovedIds]);
+      for (const id of approvedIds) {
+        const channel = C.channels.find(c => String(c.id) === id);
+        const recordId = slackOnlyRecordId(id);
+        const prior = S.tickets[recordId] || null;
+        const space = (S.slackSpaces || {})[id] || {};
+        const client = slackSpaceClient(space, prior, channel);
+        const alreadyLinked = Object.values(S.tickets || {}).some(t => !isSlackOnlyRecord(t) && String(t.slackId || '') === id) || !!(channel && channel.linkedToZendesk);
+        if (channel && channel.is_member === true && client && !alreadyLinked) {
+          const title = slackSpaceTitle(space, prior, channel);
+          S.slackSpaces[id] = { ...space, clients: [client], ...(title ? { title } : {}), active: true };
+          const wasMissing = !prior || !isSlackOnlyRecord(prior) || prior.slackOnlyActive === false;
+          const record = ensureSlackOnlyTicket(channel, client, title);
+          if (record) record.slackOnlyActive = true;
+          if (wasMissing) migratedSlackOnly = true;
+        }
+      }
+      if (migratedSlackOnly) auditAdmin('Reparó fichas de canales aprobados', 'Se recuperaron los registros de seguimiento desde las aprobaciones compartidas de Slack.');
+      if (!C.channels.length) UI.slackErr = String((ch.diagnostic && ch.diagnostic.message) || 'No hay canales accesibles para la integración.');
     } else {
+      // Los colaboradores no consultan /slack/channels ni reciben el directorio global.
+      // La lista local se reconstruye exclusivamente con tickets que el Worker ya autorizó.
+      const allowedIds = new Set((C.allowedSlackChannelIds || []).map(String));
+      const allowedTicketIds = new Set((C.allowedTicketIds || []).map(String));
+      const visibleTickets = Object.values(S.tickets || {}).filter(t => t && t.slackId && allowedTicketIds.has(String(t.id)));
+      const byChannel = new Map();
+      for (const t of visibleTickets) {
+        const id = String(t.slackId);
+        if (!id) continue;
+        byChannel.set(id, {
+          id,
+          name: String(t.slackName || (isSlackOnlyRecord(t) ? t.subject : '') || 'Canal Slack'),
+          is_member: true,
+          private: false,
+          archived: !!t.slackArchived,
+          linkedToZendesk: !isSlackOnlyRecord(t),
+          approvedAsSlackTicket: isSlackOnlyRecord(t)
+        });
+      }
+      for (const id of allowedIds) {
+        const t = S.tickets[slackOnlyRecordId(id)];
+        if (t && !byChannel.has(id)) byChannel.set(id, {
+          id, name: String(t.slackName || t.subject || 'Canal Slack'),
+          is_member: true, private: false, archived: !!t.slackArchived,
+          linkedToZendesk: false, approvedAsSlackTicket: true
+        });
+      }
+      C.channels = [...byChannel.values()];
+      C.allowedSlackChannelIds = [...new Set([...allowedIds, ...byChannel.keys()])];
       UI.slackErr = '';
     }
-    if (isAdmin()) autoLink();
-    let migratedSlackOnly = false;
-    // Reconciliar las aprobaciones que confirma el Worker con la ficha local.
-    // La aprobación guardada es la fuente de verdad; no se cambian scopes ni tokens.
-    const serverApprovedIds = C.channels.filter(c => c.approvedAsSlackTicket === true).map(c => String(c.id));
-    if (isAdmin() && serverApprovedIds.length) {
-      S.slackNoTicket = [...new Set([...(S.slackNoTicket || []).map(String), ...serverApprovedIds])];
-    }
-    const approvedIds = new Set([...(S.slackNoTicket || []).map(String), ...serverApprovedIds]);
-    for (const id of approvedIds) {
-      const channel = C.channels.find(c => String(c.id) === id);
-      const recordId = slackOnlyRecordId(id);
-      const prior = S.tickets[recordId] || null;
-      const space = (S.slackSpaces || {})[id] || {};
-      const client = slackSpaceClient(space, prior, channel);
-      const alreadyLinked = Object.values(S.tickets || {}).some(t => !isSlackOnlyRecord(t) && String(t.slackId || '') === id) || !!(channel && channel.linkedToZendesk);
-      const serverAllowsUser = isAdmin() || (Array.isArray(C.allowedSlackChannelIds) && C.allowedSlackChannelIds.map(String).includes(id));
-      if (channel && channel.is_member === true && client && serverAllowsUser && !alreadyLinked) {
-        const title = slackSpaceTitle(space, prior, channel);
-        if (isAdmin()) S.slackSpaces[id] = { ...space, clients: [client], ...(title ? { title } : {}), active: true };
-        const wasMissing = !prior || !isSlackOnlyRecord(prior) || prior.slackOnlyActive === false;
-        const record = ensureSlackOnlyTicket(channel, client, title);
-        if (record) record.slackOnlyActive = true;
-        if (isAdmin() && wasMissing) migratedSlackOnly = true;
-      }
-    }
-    if (migratedSlackOnly) auditAdmin('Reparó fichas de canales aprobados', 'Se recuperaron los registros de seguimiento desde las aprobaciones compartidas de Slack.');
-    const linked = Object.values(S.tickets).filter(t => t.slackId && !isSlackOnlyRecord(t));
+
+    const linked = Object.values(S.tickets).filter(t => t.slackId && !isSlackOnlyRecord(t) && (isAdmin() || ticketAllowedBySlack(t.id)));
     const slackOnly = Object.values(S.tickets).filter(t => isSlackOnlyRecord(t) && t.slackOnlyActive !== false && (isAdmin() || ticketAllowedBySlack(t.id)));
-    if (!C.channels.length) UI.slackErr = String((ch.diagnostic && ch.diagnostic.message) || 'No hay canales autorizados disponibles para esta cuenta. Revisa la vinculación de Slack y los permisos del canal.');
-    await pool(linked, 2, refreshSlack);
+    await pool(linked, 2, async t => {
+      try { await refreshSlack(t); }
+      catch (e) { t.slackUnreadable = true; if (isAdmin()) console.warn('No se pudo actualizar Slack vinculado', t.id, e.message); }
+    });
     await pool(slackOnly, 2, async t => {
       try { await refreshSlackOnlyTicket(t.id); }
       catch (e) { t.slackUnreadable = true; if (isAdmin()) console.warn('No se pudo actualizar Slack-only', t.id, e.message); }
     });
-    if (UI.slackView.selected) {
+
+    if (isAdmin() && UI.slackView.selected) {
       const selected = C.channels.find(c => String(c.id) === String(UI.slackView.selected));
       if (selected) {
         try {
@@ -773,8 +810,15 @@ async function syncSlack(force = false) {
     }
     C.lastSlackSync = Date.now();
     setSync('', '');
-  } catch (e) { UI.slackErr = e.message; setSync('', 'Slack: ' + e.message); }
-  finally { busy.sl = false; UI.slackView.loading = false; save(900, 'slack'); softRender(); }
+  } catch (e) {
+    UI.slackErr = e.message;
+    setSync('', 'Slack: ' + e.message);
+  } finally {
+    busy.sl = false; UI.slackView.loading = false;
+    if (isAdmin()) save(900, 'slack');
+    else persistLocal(); // Los colaboradores solo actualizan su caché local; no guardan configuración global de canales.
+    softRender();
+  }
 }
 async function refreshSlack(t) {
   const priorMessages = Array.isArray(C.slack[t.id]) ? C.slack[t.id] : [];
@@ -818,10 +862,13 @@ function canReadProjectData() { return ['dash','status','cal','owed','pending','
 function canReadSlackData() { return canViewModule('slack') || canViewModule('slackSearch') || canViewModule('myTickets'); }
 function canSyncShared() { return ['dash','status','clientStatus','slack','slackSearch','cal','owed','pending','daily','ticket','gantt','ganttUser','kpis','intake','meetings','templates','archive','myTickets'].some(canViewModule); }
 async function syncAll(includeSlack = true) {
+  // Primero actualizar ACL y tickets autorizados. Así un colaborador no consulta canales globales
+  // y su lista se reconstruye desde el estado seguro del Worker antes de leer mensajes.
+  if (!isAdmin() && canSyncShared()) await syncShared(false, 'myTickets');
   if (canReadProjectData()) await syncZendesk();
   if (includeSlack && canReadSlackData()) await syncSlack(true);
   tick();
-  if (canSyncShared()) setTimeout(syncShared, 500);
+  if (isAdmin() && canSyncShared()) setTimeout(syncShared, 500);
   // IA únicamente bajo demanda; no se programa ninguna ejecución automática.
 }
 let TM = {};
@@ -1363,6 +1410,7 @@ const UI = {
 };
 
 function go(v, id) {
+  if (!isAdmin() && ['slack','slackSearch'].includes(v)) { toast('La búsqueda y administración de canales Slack está reservada al administrador principal. Tus requerimientos autorizados están en Mis tickets.', 'err'); return; }
   if (v === 'ticket' && !canOpenTicket(id)) { toast('Este ticket no está disponible: debes pertenecer a su canal de Slack.', 'err'); return; }
   if (!canViewModule(moduleForRoute(v)) && !(v === 'ticket' && ticketAllowedBySlack(id))) {
     toast(`No tienes acceso al módulo ${moduleLabel(moduleForRoute(v))}.`, 'err');
@@ -1431,7 +1479,7 @@ function railHTML() {
     { v: 'team', icon: 'settings', label: 'Equipo y accesos', group: 'ADMINISTRACIÓN' },
     { v: 'teamActivity', icon: 'clock', label: 'Actividad reciente del equipo', group: 'ADMINISTRACIÓN' },
     { v: 'teamAudit', icon: 'file', label: 'Auditoría del equipo', group: 'ADMINISTRACIÓN' },
-  ].filter(x => canViewModule(moduleForRoute(x.v)) && (isAdmin() || x.v !== 'ganttUser'));
+  ].filter(x => (isAdmin() || !['slackSearch','slack'].includes(x.v)) && canViewModule(moduleForRoute(x.v)) && (isAdmin() || x.v !== 'ganttUser'));
   let last = '';
   const links = nav.map(x => {
     const heading = x.group !== last ? `<div class="nav-group">${x.group}</div>` : '';
@@ -1466,7 +1514,7 @@ function tabsHTML() {
     const t = S.tickets[id]; if (!t) return '';
     return `<div class="tab ${UI.route.v === 'ticket' && UI.route.id === id ? 'on' : ''}" data-act="openTicket" data-id="${esc(id)}"><span class="t">${isSlackOnlyRecord(t) ? esc(t.subject || ('#' + (t.slackName || 'Slack'))) : esc(t.subject) + ' #' + esc(id)}</span><span class="x" data-act="closeTab" data-id="${esc(id)}">${ic('x', 12)}</span></div>`;
   }).join('');
-  const slackTab = UI.slackView && UI.slackView.detail && UI.slackView.detail.channel
+  const slackTab = isAdmin() && UI.slackView && UI.slackView.detail && UI.slackView.detail.channel
     ? `<div class="tab ${['slack','slackSearch'].includes(UI.route.v) ? 'on' : ''}" data-act="slackChannelFocus"><span class="t">${ic('hash',12)} #${esc(UI.slackView.detail.channel.name)}</span><span class="x" data-act="slackChannelClose">${ic('x',12)}</span></div>`
     : '';
   return `<div class="tabs">${home}${tks}${slackTab}<div class="grow"></div><div class="sync">${aiPickerHTML()}<span class="me" title="${esc(SH.err ? 'Sin sincronizar con el equipo: ' + SH.err : SH.last ? 'Sincronizado con el equipo ' + ago(SH.last) : 'Sesión')}">${esc(prettyUser(meName()))} · ${esc(roleName())}${restricted() ? ' · ' + myClients().length + ' cliente(s)' : ''}${C.health && C.health.kv ? `<i class="sdot ${SH.err ? 'bad' : ''}"></i>` : ''}</span><span id="syncMsg">${syncHTML()}</span><button data-act="refresh" title="Actualizar ahora">${ic('refresh', 14)}<span>Actualizar</span></button></div></div>`;
@@ -2006,8 +2054,8 @@ function viewBody() {
     case 'meetings': return clientMeetingsView();
     case 'status': return statusView();
     case 'clientStatus': return clientStatusView();
-    case 'slack': return slackView();
-    case 'slackSearch': return slackSearchView();
+    case 'slack': return isAdmin() ? slackView() : myTicketsView();
+    case 'slackSearch': return isAdmin() ? slackSearchView() : myTicketsView();
     case 'cal': return calView();
     case 'owed': return owedView();
     case 'pending': return pendingView();
@@ -2787,6 +2835,7 @@ function slackChannelDetailHTML() {
     </div>`;
 }
 function slackView() {
+  if (!isAdmin()) return myTicketsView();
   const savedIds = new Set([...(S.slackNoTicket || []).map(String), ...(C.channels || []).filter(c => c.approvedAsSlackTicket === true).map(c => String(c.id))]);
   const linked = new Set(Object.values(S.tickets || {}).filter(t => !isSlackOnlyRecord(t)).map(t=>String(t.slackId||'')).filter(Boolean));
   (C.channels || []).forEach(c => { if (c.linkedToZendesk) linked.add(String(c.id)); });
@@ -2805,6 +2854,7 @@ function slackView() {
   return `<div class="page wide-page slack-unlinked-page"><div class="section-head"><div><h1>Slack · Tickets solo Slack</h1><p class="lead">Canales que el administrador activó como tickets de seguimiento independientes de Zendesk.</p></div><button class="btn" data-act="slackRefresh">${ic('refresh',14)} Actualizar canales</button></div>${body}</div>`;
 }
 function slackSearchView() {
+  if (!isAdmin()) return myTicketsView();
   const linked = new Set(Object.values(S.tickets || {}).filter(t => !isSlackOnlyRecord(t)).map(t=>String(t.slackId||'')).filter(Boolean));
   (C.channels || []).forEach(c => { if (c.linkedToZendesk) linked.add(String(c.id)); });
   const channels = (C.channels || []).filter(c => !c.archived && (isAdmin() || c.is_member === true) && !linked.has(String(c.id))).slice().sort((a,b)=>a.name.localeCompare(b.name,'es'));
@@ -3356,7 +3406,7 @@ const PM_MODULES = [
   { id: 'dash', label: 'Dashboards', group: 'Gestión' },
   { id: 'status', label: 'Status por cliente', group: 'Gestión' },
   { id: 'clientStatus', label: 'Status cliente', group: 'Gestión' },
-  { id: 'slack', label: 'Slack sin ticket', group: 'Colaboración' },
+  { id: 'slack', label: 'Actividad Slack en tickets', group: 'Colaboración' },
   { id: 'cal', label: 'Calendario', group: 'Planificación' },
   { id: 'owed', label: 'Por subsanar', group: 'Seguimiento' },
   { id: 'pending', label: 'Pendientes', group: 'Seguimiento' },
@@ -3410,6 +3460,7 @@ function currentPermissions() {
 }
 function canViewModule(id) {
   if (isAdmin()) return true;
+  if (id === 'slackSearch') return false; // La búsqueda global de canales es exclusiva del administrador.
   if (id === 'myTickets') { const s = session(); return !!s && s.profile !== 'client'; }
   if (['intake','settings','team'].includes(id)) return false;
   const p = currentPermissions();
@@ -3478,8 +3529,8 @@ function roGuard(kind, name, el) {
 const PROFILE_MAP = {
   // Reuniones de clientes es un permiso opcional: no se concede por defecto.
   // El administrador lo activa individualmente desde la matriz de cada usuario.
-  pm: { label: 'Project Manager · coordinación y seguimiento', role: 'editor', roleName: 'Project Manager', all: false, permissions: makePermissions(['dash','status','slackSearch','slack','cal','owed','pending','daily','ticket','gantt','ganttUser','kpis','intake','templates','archive'], ['dash','status','slackSearch','slack','cal','owed','pending','daily','ticket','gantt','kpis','intake'], []) },
-  dev: { label: 'Tecnología · ejecución y asignación técnica', role: 'editor', roleName: 'Tecnología', all: false, permissions: makePermissions(['status','slackSearch','slack','cal','pending','daily','ticket','gantt','ganttUser','kpis'], ['slackSearch','slack','cal','pending','daily','ticket','gantt'], []) },
+  pm: { label: 'Project Manager · coordinación y seguimiento', role: 'editor', roleName: 'Project Manager', all: false, permissions: makePermissions(['dash','status','slack','cal','owed','pending','daily','ticket','gantt','ganttUser','kpis','intake','templates','archive'], ['dash','status','slack','cal','owed','pending','daily','ticket','gantt','kpis','intake'], []) },
+  dev: { label: 'Tecnología · ejecución y asignación técnica', role: 'editor', roleName: 'Tecnología', all: false, permissions: makePermissions(['status','slack','cal','pending','daily','ticket','gantt','ganttUser','kpis'], ['slack','cal','pending','daily','ticket','gantt'], []) },
   custom: { label: 'Otra área · permisos personalizados', role: 'editor', roleName: 'Rol personalizado', all: false, permissions: makePermissions([], [], []) },
   client: { label: 'Cliente · consulta de Status publicado', role: 'lector', roleName: 'Cliente', all: false, permissions: makePermissions(['clientStatus'], [], []) },
 };
@@ -3560,31 +3611,20 @@ async function loadMe() {
     softRender();
   } catch (e) { /* Worker antiguo sin /me */ }
 }
-async function loadSlackDirectory(force = false) {
-  if (!isAdmin()) return;
-  try { const j = await api('/slack/users' + (force ? '?refresh=1' : '')); C.slackDirectory = Array.isArray(j.users) ? j.users : []; C.slackDirectoryErr = ''; }
-  catch (e) { C.slackDirectory = []; C.slackDirectoryErr = e.message || 'No se pudo consultar el directorio de Slack.'; }
-}
 async function loadUsers(forceSlackRefresh = false) {
   try { const j = await api('/users'); UI.um.users = j.users || []; UI.um.kv = j.kv !== false; UI.um.loaded = true; UI.um.err = ''; }
   catch (e) { UI.um.err = e.message; UI.um.loaded = true; if (e.status === 501 || /KV|almacenamiento compartido/i.test(e.message)) UI.um.kv = false; }
-  await loadSlackDirectory(forceSlackRefresh);
+  // No importamos ni mostramos el directorio de Slack como cuentas PM Hub. El Worker reconoce la membresía por correo/nombre internamente.
   if (UI.route.v === 'settings' || ['team','teamActivity','teamAudit'].includes(UI.route.v)) softRender();
 }
 const seenTxt = ts => !ts ? 'nunca' : (Date.now() - ts < 6 * 60000 ? '<span class="online"></span>conectado' : ago(ts));
-function slackAccountSelect(value, changeName, includeManual = true) {
-  const current = String(value || '');
-  const list = Array.isArray(C.slackDirectory) ? C.slackDirectory : [];
-  const selectedExists = list.some(x => String(x.id) === current);
-  return `<label class="lb">Cuenta de Slack <span class="muted sm">Se muestra el nombre visible; el identificador se guarda internamente.</span><select data-ch="${changeName}" data-k="slackUserId"><option value="">Vincular automáticamente por correo</option>${!selectedExists && current ? `<option value="${esc(current)}" selected>Cuenta vinculada (nombre no disponible)</option>` : ''}${list.map(x => `<option value="${esc(x.id)}" ${String(x.id) === current ? 'selected' : ''}>${esc(x.name || 'Usuario de Slack')}${x.email ? ' · ' + esc(x.email) : ''}</option>`).join('')}</select>${C.slackDirectoryErr ? `<div class="muted xs">${esc(C.slackDirectoryErr)}. Verifica users:read para consultar nombres.</div>` : ''}${includeManual ? `<details style="margin-top:6px"><summary class="muted xs">Vinculación técnica manual (opcional)</summary><input type="text" data-ch="${changeName}" data-k="slackUserId" value="${esc(current)}" placeholder="ID interno de Slack, solo si no aparece el nombre"></details>` : ''}</label>`;
-}
 function accessModal() {
   const e = UI.um.edit, pf = profDef(e.profile), custom = e.profile === 'custom', allClients = false;
-  openModal(`<div class="row sp"><div><h2>Roles y permisos de ${esc(prettyUser(e.user))}</h2><p class="muted sm">Define módulos, clientes y pertenencia al equipo de Slack. La IA solo está disponible para el administrador principal.</p></div><button class="btn" data-act="closeModal">Cerrar</button></div>
+  openModal(`<div class="row sp"><div><h2>Roles y permisos de ${esc(prettyUser(e.user))}</h2><p class="muted sm">Define módulos y clientes autorizados. Slack reconoce la pertenencia a canales internamente; no se crean cuentas Slack en PM Hub.</p></div><button class="btn" data-act="closeModal">Cerrar</button></div>
     <label class="lb">Perfil de acceso</label><select data-ch="umEdit" data-k="profile">${PROFILES.filter(p => p[0] !== 'admin').map(p => `<option value="${p[0]}" ${p[0] === e.profile ? 'selected' : ''}>${p[1]}</option>`).join('')}</select>
     <label class="lb">Nombre de usuario (inicio de sesión)</label><input type="text" value="${esc(e.user || '')}" readonly aria-readonly="true" autocomplete="off" style="background:#f5f7fa;cursor:not-allowed"><div class="muted sm">Este identificador se conserva al editar permisos para no romper el acceso, el historial ni las asignaciones.</div>
     <label class="lb">Nombre completo</label><input type="text" data-ch="umEdit" data-k="displayName" value="${esc(e.displayName || '')}" placeholder="Ej. María Pérez">
-    <label class="lb">Correo de la cuenta <span class="muted sm">(se usa para vincular automáticamente con el mismo correo de Slack)</span></label><input type="email" data-ch="umEdit" data-k="email" value="${esc(e.email || '')}" placeholder="nombre@empresa.com">${slackAccountSelect(e.slackUserId, 'umEdit')}
+    <label class="lb">Correo de la cuenta <span class="muted sm">(se usa para vincular automáticamente con el mismo correo de Slack)</span></label><input type="email" data-ch="umEdit" data-k="email" value="${esc(e.email || '')}" placeholder="nombre@empresa.com"><div class="muted xs">La identidad de Slack se reconoce internamente; no se administra como una cuenta PM Hub independiente.</div>
     ${custom ? `<label class="lb">Nombre del rol</label><input type="text" data-ch="umEdit" data-k="roleName" value="${esc(e.roleName || 'Rol personalizado')}" placeholder="Ej. Analista de proyectos">
       <label class="lb">Tipo de usuario</label><select data-ch="umEdit" data-k="baseRole"><option value="editor" ${e.role !== 'lector' ? 'selected' : ''}>Colaborador · puede editar módulos habilitados</option><option value="lector" ${e.role === 'lector' ? 'selected' : ''}>Consulta · solo lectura</option></select>` : `<div class="role-summary"><b>${esc(pf.roleName)}</b><span>${pf.role === 'admin' ? 'Acceso completo y administración de usuarios.' : pf.role === 'lector' ? 'Consulta sin edición ni IA.' : 'Perfil base editable por módulo para este integrante.'}</span></div>`}
     ${e.profile === 'client' ? `<div class="role-summary"><b>Acceso de cliente</b><span>Este perfil solo puede consultar el Status publicado. Para habilitar otros módulos, selecciona otro perfil.</span></div>` : permissionEditor(e.permissions || pf.permissions, 'umEditPerm', e.role)}
@@ -3597,12 +3637,9 @@ function usersCard() {
   const list = UI.um.loaded ? UI.um.users : (C.me && C.me.users) || [];
   const kvOk = UI.um.loaded ? UI.um.kv === true : !!(C.health && C.health.kv === true);
   const rows = list.map(u => {
-    const slackAccount = (C.slackDirectory || []).find(x => (u.slackUserId && String(x.id) === String(u.slackUserId)) || (u.email && x.email && String(x.email).toLowerCase() === String(u.email).toLowerCase()));
-    const slackName = slackAccount ? slackAccount.name : (u.slackUserId ? 'Cuenta vinculada · nombre pendiente' : 'Sin vincular');
     const edit = isAdmin() && !u.owner && u.user !== meName(), label = u.roleName || ROLE_LABEL[u.role] || u.role;
     const access = u.permissions && u.permissions.modules ? PM_MODULES.filter(m=>u.permissions.modules[m.id]?.view).map(m=>m.label).join(', ') || 'Sin módulos' : (u.clients === '*' ? 'Todos los clientes' : scopeTxt(u.clients));
     return `<tr><td><b>${esc(u.displayName || prettyUser(u.user))}</b> <span class="muted sm">${esc(u.user)}</span><div class="muted xs">${esc(u.email||'Sin correo registrado')}</div>${u.user === meName() ? ' <span class="pill p-green">tú</span>' : ''}</td>
-      <td class="sm">${esc(slackName)}</td>
       <td><span class="pill ${u.role === 'admin' ? 'p-inference' : u.role === 'lector' ? 'p-grey' : 'p-green'}">${esc(label)}</span><div class="muted sm">${ROLE_LABEL[u.role] || u.role}</div>${u.active===false?'<span class="pill p-red">Desactivado</span>':'<span class="pill p-green">Activo</span>'}</td>
       <td class="sm" title="${esc(Array.isArray(u.clients) ? u.clients.join(', ') : '')}">${esc(access)}</td>
       <td class="sm">${u.owner || u.user === (C.me && C.me.user) && C.me.owner ? '<span class="pill p-inference">Administrador</span>' : '<span class="pill p-red">Sin IA</span>'}</td>
@@ -3616,8 +3653,8 @@ function usersCard() {
       <div class="create-user-grid"><label class="lb">Nombre de usuario (inicio de sesión)<input type="text" id="um_user" data-ch="umDraft" data-k="user" placeholder="Ej. maria.perez" value="${esc(d.user)}" autocomplete="off"></label>
       <label class="lb">Perfil<select data-ch="umDraft" data-k="profile">${PROFILES.filter(p => p[0] !== 'admin').map(p => `<option value="${p[0]}" ${p[0] === d.profile ? 'selected' : ''}>${p[1]}</option>`).join('')}</select></label></div>
       <label class="lb">Nombre completo <input type="text" data-ch="umDraft" data-k="displayName" value="${esc(d.displayName || '')}" placeholder="Ej. María Pérez"></label>
-      <label class="lb">Correo del integrante <span class="muted sm">(se recomienda usar el mismo correo de Slack)</span><input type="email" data-ch="umDraft" data-k="email" value="${esc(d.email || '')}" placeholder="nombre@empresa.com"></label>
-      ${slackAccountSelect(d.slackUserId, 'umDraft')}
+      <label class="lb">Correo del integrante <span class="muted sm">(debe coincidir con Slack para reconocer la membresía automáticamente)</span><input type="email" data-ch="umDraft" data-k="email" value="${esc(d.email || '')}" placeholder="nombre@empresa.com"></label>
+      <div class="muted xs">Los integrantes de Slack no se crean como cuentas PM Hub. La pertenencia a canales se reconoce internamente con el correo y el nombre del integrante.</div>
       ${custom ? `<div class="create-user-grid"><label class="lb">Nombre del rol<input type="text" data-ch="umDraft" data-k="roleName" value="${esc(d.roleName || 'Rol personalizado')}" placeholder="Ej. Analista de proyectos"></label>
         <label class="lb">Tipo de usuario<select data-ch="umDraft" data-k="baseRole"><option value="editor" ${d.role !== 'lector' ? 'selected' : ''}>Colaborador · puede editar</option><option value="lector" ${d.role === 'lector' ? 'selected' : ''}>Consulta · solo lectura</option></select></label></div>` : `<div class="role-summary"><b>${esc(pf.roleName)}</b><span>Perfil base. Puedes ajustar los módulos de este integrante antes de crear su cuenta.</span></div>`}
       ${d.profile === 'client' ? `<div class="role-summary"><b>Acceso de cliente</b><span>Este perfil solo puede consultar el Status publicado.</span></div>` : permissionEditor(d.permissions || pf.permissions, 'umPerm', d.role)}
@@ -3626,9 +3663,9 @@ function usersCard() {
       <div class="create-user-grid"><label class="lb">Contraseña inicial<input type="password" id="um_pass" autocomplete="new-password" minlength="8" maxlength="128" placeholder="Mínimo 8 caracteres" required></label>
       <label class="lb">Confirmar contraseña<input type="password" id="um_pass_confirm" autocomplete="new-password" minlength="8" maxlength="128" placeholder="Repite la contraseña" required></label></div>
       <div class="row wrap" style="margin-top:14px;justify-content:space-between"><span class="muted sm">La contraseña debe tener al menos 8 caracteres. Completa un cliente autorizado; si no aparece en la lista, agrégalo manualmente.</span><button class="btn pri" data-act="userCreate">${ic('plus', 14)} Crear usuario</button></div></div>` : '') : `<div class="notice-manual-ai" style="margin-top:12px"><b>No se pueden crear cuentas todavía.</b> El Worker respondió sin el binding KV <code>STATE</code>. En Cloudflare, abre Settings → Bindings → Add → KV namespace, asigna el nombre <code>STATE</code> y selecciona el namespace de PM Hub. Después pulsa «Actualizar usuarios».</div>`;
-  return `<div class="card team-card" style="margin-bottom:16px"><div class="section-head"><div><h3>Equipo y accesos</h3><p>Administra cuentas, roles, permisos por módulo y clientes autorizados. Las contraseñas solo pueden ser asignadas o restablecidas por el administrador principal.</p></div><div class="row wrap"><span class="pill p-inference">${list.length} usuario(s)</span>${kvOk?`<button class="btn sm pri" data-act="userCreateToggle">${ic('plus',13)} ${UI.um.createOpen?'Cerrar formulario':'Crear acceso para un integrante'}</button>`:''}<button class="btn sm" data-act="usersReload">${ic('refresh',13)} Actualizar usuarios</button></div></div>
+  return `<div class="card team-card" style="margin-bottom:16px"><div class="section-head"><div><h3>Equipo y accesos</h3><p>Solo aparecen las cuentas PM Hub creadas por ti o configuradas como accesos del Worker. Los integrantes de Slack no se agregan como usuarios: Slack se consulta internamente para comprobar su pertenencia a canales.</p></div><div class="row wrap"><span class="pill p-inference">${list.length} usuario(s)</span>${kvOk?`<button class="btn sm pri" data-act="userCreateToggle">${ic('plus',13)} ${UI.um.createOpen?'Cerrar formulario':'Crear acceso para un integrante'}</button>`:''}<button class="btn sm" data-act="usersReload">${ic('refresh',13)} Actualizar usuarios</button></div></div>
     <div class="muted sm" style="margin:4px 0 10px">Tu perfil: <b>${esc(roleName())}</b>. Los permisos de módulo se combinan con el alcance de clientes. El administrador conserva acceso total.</div>
-    ${list.length ? `<div class="table-scroll"><table class="tb"><thead><tr><th>Usuario</th><th>Slack</th><th>Perfil</th><th>Acceso</th><th>IA</th><th>Origen</th><th>Último acceso</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : '<div class="muted">Cargando equipo…</div>'}
+    ${list.length ? `<div class="table-scroll"><table class="tb"><thead><tr><th>Usuario PM Hub</th><th>Perfil</th><th>Acceso</th><th>IA</th><th>Origen</th><th>Último acceso</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : '<div class="muted">Cargando equipo…</div>'}
     ${UI.um.err ? `<div class="login-err">${esc(UI.um.err)}</div>` : ''}${create}${cred}
   </div>`;
 }
