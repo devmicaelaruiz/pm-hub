@@ -4,7 +4,7 @@
    Web estática (GitHub Pages) + proxy Cloudflare Worker (Zendesk, Slack, IA)
    ===================================================================== */
 
-const VERSION = 'v5.10.11 · Equipo PM Hub y claves aleatorias';
+const VERSION = 'v5.10.12 · Evaluación asistida de requerimientos';
 const DEFAULT_WORKER_URL = String((window.PM_HUB_CONFIG && window.PM_HUB_CONFIG.workerUrl) || '').trim().replace(/\/+$/, '');
 
 /* ---------- utilidades ---------- */
@@ -2422,13 +2422,34 @@ const TRIAGE_SCHEMA = `Devuelve SOLO JSON válido con esta estructura: {
   "objective":"objetivo confirmado o vacío",
   "current_situation":"situación actual confirmada o vacío",
   "scope_in":["..."], "scope_out":["..."], "business_rules":["..."],
+  "requirement_template":{
+    "objective":"objetivo del cliente, sin confundirlo con la solución propuesta",
+    "current_situation":"situación actual confirmada",
+    "problem_need":"problema o necesidad que origina el requerimiento",
+    "current_flow":"flujo actual paso a paso, o vacío si no está descrito",
+    "expected_flow":"flujo esperado paso a paso, o vacío si no está descrito",
+    "scope_in":["funcionalidades y cambios incluidos"],
+    "scope_out":["elementos explícitamente excluidos o por definir"],
+    "business_rules":["reglas, condiciones y decisiones de negocio"],
+    "alternative_scenarios":["excepciones, errores y escenarios alternativos"],
+    "platforms":["plataformas y sistemas identificados"],
+    "integrations":["integraciones, APIs y datos que se intercambian"],
+    "data_involved":"datos involucrados, origen y destino; no inventar detalles",
+    "dependencies":["dependencias y responsables por confirmar"],
+    "risks":["riesgos y limitaciones identificados"],
+    "acceptance_criteria":["criterios verificables; si no están definidos, dejarlo explícito"],
+    "test_scenarios":["escenarios positivos, negativos y excepciones por validar"],
+    "pending_info":["información faltante y quién debería confirmarla"],
+    "references":["adjuntos, enlaces o tickets mencionados en el texto"],
+    "formatted_text":"requerimiento estructurado en español de aproximadamente 180-320 palabras (puede ser más largo si hace falta conservar reglas o escenarios), listo para revisar y compartir, con esta plantilla: saludo/contexto y cliente; 🎯 Objetivo; 📋 ¿Qué se necesita evaluar? con apartados numerados; 🔄 Flujo esperado con pasos y decisiones; 📌 Información que debe confirmarse; ⚠️ Riesgos y dependencias; 🧪 Criterios de aceptación; 📎 Documentación y adjuntos. Mantener nombres, números, mensajes y reglas del texto original. Diferenciar hechos, propuestas y preguntas pendientes. No agregar datos no proporcionados."
+  },
   "quality":{"score":0,"status":"completo|parcial|insuficiente","checks":[{"item":"objetivo|situación actual|alcance|flujo actual|flujo esperado|reglas de negocio|criterios de aceptación|plataforma|integraciones|datos y seguridad|aprobador|pruebas","status":"ok|missing|unclear","evidence":"..."}],"missing":["..."],"questions":["pregunta concreta y a quién dirigirla"]},
   "route":{"decision":"coordinar_cliente|solicitar_informacion|analisis_funcional|evaluacion_tecnica|soporte|priorizacion","reason":"...","next_owner":"Cliente|Project Manager|Analista funcional|Tecnología|QA|Soporte","ready_for_technology":false,"prerequisites":["..."]},
   "technical_considerations":["..."],"dependencies":["..."],"risks":["..."],
   "admin_recommendation":{"priority":"alta|media|baja|por_definir","decision":"recomendación privada para el administrador","why":"fundamento breve","next_action":"acción concreta que debe realizar el PM","questions_to_ask":["..."],"risks_to_watch":["..."],"learning_candidate":"criterio reutilizable, solo si realmente aporta; de lo contrario vacío"},
   "message_to_team":"mensaje breve para Slack en primera persona, como si lo escribiera el PM responsable; 70-110 palabras, directo y profesional, sin mencionar IA, con objetivo, evaluación requerida, dudas clave y ruta sugerida",
   "message_to_client":"mensaje breve en primera persona para el cliente, si corresponde; no asumir compromisos, plazos ni factibilidad"
-}. No inventes datos ni factibilidad técnica, arquitectura, horas, fechas, aprobaciones o responsables. Separa lo confirmado de lo pendiente. La clasificación y la ruta son recomendaciones, no decisiones automáticas. Si falta información, recomienda coordinar o solicitarla antes de derivar a Tecnología. El mensaje para compartir debe sonar como escrito por el PM, en primera persona y conciso. La recomendación para el administrador es privada y nunca debe incluirse en el mensaje compartible.`;
+}. Usa el texto original como fuente principal cuando exista. Conserva nombres, números, sistemas, reglas, mensajes, escenarios, enlaces y referencias. No confundas una solución propuesta por el cliente con una necesidad confirmada. No inventes datos ni factibilidad técnica, arquitectura, horas, fechas, aprobaciones o responsables. Separa hechos confirmados, propuestas e información pendiente. Si un adjunto solo se menciona y no se ha proporcionado su contenido, indícalo como pendiente de revisión. La clasificación y la ruta son recomendaciones, no decisiones automáticas. Si falta información, recomienda coordinar o solicitarla antes de derivar a Tecnología. El mensaje para compartir debe sonar como escrito por el PM, en primera persona y conciso. La recomendación para el administrador es privada y nunca debe incluirse en el mensaje compartible.`;
 function triageRouteModal(id) {
   const t=T_(id), x=t?.triage?.data; if(!t||!x)return toast('Primero debes evaluar el requerimiento con IA.','err');
   const current=t.triage?.decision||{}, suggested=x.route?.decision||'solicitar_informacion';
@@ -2441,35 +2462,99 @@ function triageRouteModal(id) {
     ${!x.route?.ready_for_technology?'<div class="muted sm">La IA indica que aún falta información o validación. No se habilitará la derivación formal a Tecnología.</div>':''}
     <div class="row sp" style="margin-top:14px"><span class="muted sm">Quedará firmado con tu usuario y fecha.</span><button class="btn pri" data-act="triageRouteSave" data-id="${esc(id)}">Guardar decisión PM</button></div>`);
 }
-async function evaluateRequirement(t) {
+function triageValueText(value) {
+  if (Array.isArray(value)) return value.map(x => String(x ?? '').trim()).filter(Boolean).join('\n');
+  if (value === null || value === undefined) return '';
+  return String(value).trim();
+}
+function applyTriageTemplateToRequirement(t, { onlyEmpty = true } = {}) {
+  const data = t?.triage?.data;
+  if (!t || !data) return 0;
+  const r = t.requirement = t.requirement || defaultRequirement(t);
+  const tpl = data.requirement_template || {};
+  let changed = 0;
+  const put = (key, value, always = false) => {
+    const text = triageValueText(value);
+    if (!text) return;
+    if (onlyEmpty && !always && String(r[key] || '').trim()) return;
+    r[key] = text;
+    changed++;
+  };
+  put('currentSituation', tpl.current_situation || data.current_situation);
+  put('problemNeed', tpl.problem_need);
+  put('objective', tpl.objective || data.objective);
+  put('currentFlow', tpl.current_flow);
+  put('expectedFlow', tpl.expected_flow);
+  put('functionalScope', tpl.scope_in?.length ? tpl.scope_in : data.scope_in);
+  put('exclusions', tpl.scope_out?.length ? tpl.scope_out : data.scope_out);
+  put('businessRules', tpl.business_rules?.length ? tpl.business_rules : data.business_rules);
+  put('alternativeScenarios', tpl.alternative_scenarios);
+  put('platforms', tpl.platforms);
+  put('integrations', tpl.integrations);
+  put('dataInvolved', tpl.data_involved);
+  put('dependencies', tpl.dependencies?.length ? tpl.dependencies : data.dependencies);
+  put('risks', tpl.risks?.length ? tpl.risks : data.risks);
+  put('acceptanceCriteria', tpl.acceptance_criteria);
+  put('testScenarios', tpl.test_scenarios);
+  put('pendingInfo', tpl.pending_info?.length ? tpl.pending_info : data.quality?.missing);
+  put('references', tpl.references);
+  put('blockers', data.quality?.questions);
+  put('serviceType', TRIAGE_LABEL[data.classification] || '');
+  put('classificationEvaluated', TRIAGE_LABEL[data.classification] || data.classification);
+  put('qualityStatus', data.quality?.status);
+  put('reviewOutcome', ROUTE_LABEL[data.route?.decision] || data.route?.decision);
+  put('routeDecision', ROUTE_LABEL[data.route?.decision] || data.route?.decision);
+  put('routeReason', data.route?.reason);
+  put('nextOwner', data.route?.next_owner);
+  put('readyForTechnology', data.route?.ready_for_technology ? 'Sí' : 'No');
+  put('formattedRequest', tpl.formatted_text || data.formatted_requirement, true);
+  return changed;
+}
+async function evaluateRequirement(t, options = {}) {
   if (!isAdmin()) return toast('Solo el administrador principal puede evaluar requerimientos con IA.', 'err');
+  if (!t) return toast('No se encontró el requerimiento que deseas evaluar.', 'err');
   const wr = t.requirement || {};
-  if (UI.busy['triage' + t.id]) return;
-  if (t.triage && t.triage.ticketUpdatedAt === (t.updatedAt || '') && t.triage.slackTs === (t.lastSlackTs || '0') && !confirm('Este ticket no registra novedades en Zendesk ni Slack desde la última evaluación. Repetirla consumirá una consulta de IA. ¿Deseas continuar?')) return;
+  if (UI.busy['triage' + t.id]) return false;
+  if (!options.force && t.triage && t.triage.ticketUpdatedAt === (t.updatedAt || '') && t.triage.slackTs === (t.lastSlackTs || '0') && !confirm('Este ticket no registra novedades en Zendesk ni Slack desde la última evaluación. Repetirla consumirá una consulta de IA. ¿Deseas continuar?')) return false;
   UI.busy['triage' + t.id] = true; render();
   try {
     const req = t.requirement || {};
+    const originalRequest = String(req.originalRequest || '').trim().slice(0, 24000);
+    const reqContext = { ...req };
+    delete reqContext.originalRequest;
+    delete reqContext.formattedRequest;
     const readableFields = zdFields(t).map(x => `${x.title}: ${x.value}`).join('\n').slice(0, 4200);
     const playbook = String(S.settings.pmPlaybook || '').trim().slice(0, 2500);
-    const user = `Fecha actual: ${todayStr()}\nTicket: #${t.id}\nCliente: ${t.client || 'No identificado'}\nFormulario Zendesk: ${t.formName || ''}\nTipo detectado por formulario (orientativo): ${TYPES[t.type] || t.type}\nAsunto: ${t.subject}\nCampos de Zendesk con sus nombres:\n${readableFields || '(sin campos personalizados legibles)'}\nContexto reciente de Zendesk y Slack:\n${ctxTicket(t, 5200, 3200)}\nContexto manual añadido por el PM:\n${(UI.extra[t.id] || '').slice(0, 2200)}\nEstado de recepción: ${wr.receivedAt ? 'formato recibido' : 'formato aún no marcado como recibido'}.\nConfirmación humana de comprensión: ${wr.understoodAt ? 'confirmada por el PM' : 'pendiente de confirmación del PM'}.\nFormato de requerimientos registrado:\n${JSON.stringify(req).slice(0, 4200)}${playbook ? '\n\nCriterios internos aprobados por el administrador:\n' + playbook : ''}\n\nEvalúa si la información alcanza para coordinar, solicitar datos, hacer análisis funcional o pasar a evaluación técnica. Comprueba la calidad del formato de requerimientos. Aplica el procedimiento interno documentado y alineado al SGSI basado en ISO/IEC 27001: recepción del formato, comprensión humana del requerimiento, evaluación de riesgos y recomendación previa a la derivación. No afirmes que la norma prescribe exactamente estas etapas ni que el flujo garantiza certificación. No confundas la solución que propone el cliente con su necesidad real. Si hay una duda, formula una pregunta concreta y asigna quién debe responder. Si el formato no está marcado como recibido o la comprensión humana sigue pendiente, indícalo como brecha y recomienda qué confirmar. No bloquees la evaluación por esos campos. No apliques ningún cambio; solo recomienda.\n\n${TRIAGE_SCHEMA}`;
-    const data = parseJSON(await ai('Eres PM Assistant, asesor privado del administrador de Inference Labs 9. Evalúas requerimientos para decidir el siguiente paso del ciclo de proyectos. Evita derivaciones prematuras y compromisos no validados. El mensaje que se compartirá debe estar redactado como si lo enviara el propio Project Manager, en primera persona, breve y natural. La recomendación para el administrador debe ser independiente y privada.', user, { json: true, tries: 2, module: 'intake' }));
+    const user = `Fecha actual: ${todayStr()}\nTicket: #${t.id}\nCliente: ${t.client || 'No identificado'}\nFormulario Zendesk: ${t.formName || ''}\nTipo detectado por formulario (orientativo): ${TYPES[t.type] || t.type}\nAsunto: ${t.subject}\n\nTEXTO ORIGINAL DEL REQUERIMIENTO PEGADO POR EL PM (fuente principal; respeta su contenido):\n${originalRequest || '(No se pegó texto adicional; utiliza el contexto del ticket y los campos existentes.)'}\n\nCampos de Zendesk con sus nombres:\n${readableFields || '(sin campos personalizados legibles)'}\nContexto reciente de Zendesk y Slack:\n${ctxTicket(t, 5200, 3200)}\nContexto manual añadido por el PM:\n${(UI.extra[t.id] || '').slice(0, 2200)}\nEstado de recepción: ${wr.receivedAt ? 'formato recibido' : 'formato aún no marcado como recibido'}.\nConfirmación humana de comprensión: ${wr.understoodAt ? 'confirmada por el PM' : 'pendiente de confirmación del PM'}.\nFormato de requerimientos registrado:\n${JSON.stringify(reqContext).slice(0, 4200)}${playbook ? '\n\nCriterios internos aprobados por el administrador:\n' + playbook : ''}\n\nAnaliza la necesidad y organiza el texto original en la plantilla solicitada. Conserva la estructura y los datos concretos del mensaje, incluidos nombres de clientes, números, plataformas, reglas, audios, rutas y referencias. No omitas detalles funcionales por resumir. Distingue explícitamente lo confirmado, lo propuesto por el cliente y lo que debe confirmarse. Si se menciona un archivo adjunto cuyo contenido no está disponible, no supongas qué contiene: registra que debe revisarse. Completa los campos estructurados solo con evidencia del texto o del contexto del ticket. Si no hay evidencia, deja el campo vacío y añade una pregunta concreta a información pendiente.\n\nEvalúa si la información alcanza para coordinar, solicitar datos, hacer análisis funcional o pasar a evaluación técnica. Comprueba la calidad del formato de requerimientos. Aplica el procedimiento interno documentado y alineado al SGSI basado en ISO/IEC 27001: recepción del formato, comprensión humana del requerimiento, evaluación de riesgos y recomendación previa a la derivación. No afirmes que la norma prescribe exactamente estas etapas ni que el flujo garantiza certificación. Si el formato no está marcado como recibido o la comprensión humana sigue pendiente, indícalo como brecha y recomienda qué confirmar. No bloquees la evaluación por esos campos. No apliques ningún cambio a clasificación, estado, responsables, tareas, fechas o derivación; solo recomienda y genera un borrador editable.\n\n${TRIAGE_SCHEMA}`;
+    const data = parseJSON(await ai('Eres PM Assistant, asesor privado del administrador de Inference Labs 9. Evalúas y estructuras requerimientos para que el Project Manager pueda comprenderlos, confirmar su alcance y decidir el siguiente paso. Cuando recibas texto pegado, trátalo como fuente principal; conserva sus datos y no inventes información. Genera una plantilla profesional, clara y parecida a un mensaje de levantamiento de requerimiento para Slack. Evita derivaciones prematuras y compromisos no validados. El mensaje compartible debe estar redactado como si lo enviara el propio Project Manager, en primera persona. La recomendación para el administrador es independiente y privada.', user, { json: true, tries: 2, module: 'intake' }));
     t.triage = { at: Date.now(), ticketUpdatedAt: t.updatedAt || '', slackTs: t.lastSlackTs || '0', status: 'evaluado', data };
-    t.requirement=t.requirement||defaultRequirement(t);t.requirement.workflowStage='evaluated';t.requirement.evaluatedAt=Date.now();t.requirement.evaluatedBy=meName();
-    auditTicket(t,'Evaluó requerimiento con IA','Recomendación generada; pendiente de revisión y decisión del PM');
-    save(); toast(C.aiLast?.fallback
-      ? `Evaluación lista con respaldo ${C.aiLast.provider}/${C.aiLast.model}. Revisa la recomendación; nada se aplicó automáticamente.`
-      : `Evaluación terminada con ${C.aiLast?.provider || 'IA'} · ${C.aiLast?.model || 'modelo disponible'}. Revisa y confirma las decisiones; nada se aplicó automáticamente.`);
+    t.requirement = t.requirement || defaultRequirement(t);
+    t.requirement.workflowStage = 'evaluated';
+    t.requirement.evaluatedAt = Date.now();
+    t.requirement.evaluatedBy = meName();
+    if (options.applyTemplate) applyTriageTemplateToRequirement(t, { onlyEmpty: true });
+    auditTicket(t, 'Evaluó requerimiento con IA', options.applyTemplate ? 'Analizó el texto original y generó un borrador estructurado; pendiente de revisión y decisión del PM' : 'Recomendación generada; pendiente de revisión y decisión del PM');
+    save();
+    toast(options.applyTemplate
+      ? 'Requerimiento organizado. Se generó una plantilla editable y se conservaron los campos que ya tenían información.'
+      : C.aiLast?.fallback
+        ? `Evaluación lista con respaldo ${C.aiLast.provider}/${C.aiLast.model}. Revisa la recomendación; nada se aplicó automáticamente.`
+        : `Evaluación terminada con ${C.aiLast?.provider || 'IA'} · ${C.aiLast?.model || 'modelo disponible'}. Revisa y confirma las decisiones; nada se aplicó automáticamente.`);
+    return true;
   } catch (e) {
     console.error('PM Assistant intake evaluation:', e);
     const detail = String(e.message || '');
     const friendly = /429|quota|rate.?limit|límite/i.test(detail)
-      ? 'La IA alcanzó temporalmente su límite. Espera un momento y vuelve a pulsar Evaluar; el ticket no se modificó.'
+      ? 'La IA alcanzó temporalmente su límite. Espera un momento y vuelve a pulsar Evaluar; el texto original se conserva.'
       : /high demand|overloaded|unavailable|503|502|504/i.test(detail)
-        ? 'Los modelos de IA están temporalmente ocupados. PM Hub intentó las alternativas disponibles; vuelve a intentarlo en unos minutos. El ticket no se modificó.'
-        : 'No se pudo completar el análisis con los proveedores configurados. Comprueba la conexión de IA en Ajustes. El ticket no se modificó.';
+        ? 'Los modelos de IA están temporalmente ocupados. PM Hub intentó las alternativas disponibles; vuelve a intentarlo en unos minutos. El texto original se conserva.'
+        : 'No se pudo completar el análisis con los proveedores configurados. Comprueba la conexión de IA en Ajustes. El texto original se conserva.';
     toast(friendly, 'err');
+    return false;
+  } finally {
+    UI.busy['triage' + t.id] = false;
+    render();
   }
-  finally { UI.busy['triage' + t.id] = false; render(); }
 }
 const TRIAGE_LABEL = { proyecto_nuevo: 'Proyecto nuevo', evolutivo: 'Proyecto evolutivo', deuda_tecnica: 'Deuda técnica', incidencia_soporte: 'Incidencia / soporte', consulta: 'Consulta', otro: 'Otro' };
 const ROUTE_LABEL = { coordinar_cliente: 'Coordinar con el cliente', solicitar_informacion: 'Solicitar información', analisis_funcional: 'Análisis funcional', evaluacion_tecnica: 'Evaluación de Tecnología', soporte: 'Derivar a Soporte', priorizacion: 'Priorización / decisión PM' };
@@ -2503,6 +2588,7 @@ function defaultRequirement(t) {
   const ru = C.users[t.requesterId] || {};
   return {
     ticketId: String(t.id || ''), externalRef: '', documentStatus: 'Borrador', workflowStage: 'pending', receivedAt: 0, receivedBy: '', understoodAt: 0, understoodBy: '', evaluatedAt: 0, evaluatedBy: '', derivedAt: 0, derivedBy: '',
+    originalRequest: '', formattedRequest: '',
     client: t.client || '', platform: '', costCenter: '', clientManager: '', inferenceManager: '', projectManager: meName(),
     title: t.subject || '', requestDate: t.createdAt ? String(t.createdAt).slice(0,10) : isoDay(new Date()), expectedDate: '', priority: 'Por definir', serviceType: TRIAGE_LABEL[t.triage?.data?.classification] || TYPES[t.type] || '',
     requesterArea: '', requesterName: ru.name || '', requesterEmail: ru.email || '', approvalArea: '', approvalName: '', approvalEmail: '', tiArea: '', tiName: '', tiEmail: '', technicalContact: '', businessOwner: '',
@@ -2521,7 +2607,13 @@ function requirementTab(t) {
   const field = (k, label, ph = '', type = 'text') => `<label class="req-field"><span>${label}</span><input type="${type}" ${editable ? 'data-ch="reqField"' : 'readonly'} data-id="${t.id}" data-k="${k}" value="${esc(r[k] || '')}" placeholder="${esc(ph)}"></label>`;
   const area = (k, label, ph = '', rows = 3) => `<label class="req-field req-area"><span>${label}</span><textarea rows="${rows}" ${editable ? 'data-ch="reqField"' : 'readonly'} data-id="${t.id}" data-k="${k}" placeholder="${esc(ph)}">${esc(r[k] || '')}</textarea></label>`;
   const sec = (title, body, open = false) => `<details class="req-section" ${open ? 'open' : ''}><summary>${title}</summary><div class="req-grid">${body}</div></details>`;
-  return `<div class="req-workspace"><div class="section-head"><div><h2>Formato de requerimientos</h2><p class="muted sm">Estructura ampliada basada en el formato de Inference Labs 9. Registra datos verificables. Si falta información, indica quién debe entregarla y no completes con supuestos.</p></div><div class="row wrap">${isAdmin() ? `<button class="btn" data-act="reqFromTriage" data-id="${t.id}" ${t.triage?.data ? '' : 'disabled'}>Traer datos de evaluación</button>` : ''}<button class="btn pri" data-act="reqExport" data-id="${t.id}">${ic('down',14)} Descargar Word</button></div></div>
+  return `<div class="req-workspace"><div class="section-head"><div><h2>Formato de requerimientos</h2><p class="muted sm">Pega el mensaje completo recibido del cliente y PM Assistant lo organizará en esta plantilla. El texto original se conserva y el resultado queda editable antes de cualquier decisión.</p></div><div class="row wrap">${isAdmin() ? `<button class="btn" data-act="reqFromTriage" data-id="${t.id}" ${t.triage?.data ? '' : 'disabled'}>Traer datos de evaluación</button>` : ''}<button class="btn pri" data-act="reqExport" data-id="${t.id}">${ic('down',14)} Descargar Word</button></div></div>
+  <section class="req-intake-panel">
+    <div class="req-intake-top"><div><span class="req-intake-kicker">ENTRADA DEL REQUERIMIENTO</span><h3>Texto original del cliente</h3><p>Slack, correo, Zendesk o documento de levantamiento. Pega el contenido completo, sin resumirlo.</p></div><span class="pill p-inference">Fuente original conservada</span></div>
+    <label class="req-field req-original-field"><span>Mensaje completo del requerimiento</span><textarea id="reqOriginalRequest_${esc(t.id)}" rows="9" ${editable ? 'data-ch="reqField"' : 'readonly'} data-id="${esc(t.id)}" data-k="originalRequest" placeholder="Pega aquí el mensaje completo del cliente, incluyendo objetivo, numeración, reglas, escenarios, enlaces y referencias…">${esc(r.originalRequest || '')}</textarea></label>
+    <div class="req-intake-footer"><span class="muted sm">La IA utilizará este texto como fuente principal y lo contrastará con el contexto del ticket. No inventará los datos faltantes.</span>${isAdmin() ? `<button class="btn pri" data-act="reqAnalyzeText" data-id="${esc(t.id)}" ${UI.busy['triage' + t.id] || aiQuotaRemaining() === 0 ? 'disabled' : ''}>${ic('spark',14)} ${UI.busy['triage' + t.id] ? 'Organizando…' : 'Organizar con IA · 1 consulta'}</button>` : '<span class="muted sm">La organización con IA está disponible para el administrador.</span>'}</div>
+    ${r.formattedRequest ? `<div class="req-generated"><div class="req-generated-head"><div><b>Formato estructurado por PM Assistant</b><span class="muted sm">Puedes editar este borrador antes de copiarlo o descargarlo.</span></div><button class="btn sm" data-act="copyEl" data-el="reqFormattedText_${esc(t.id)}">${ic('copy',13)} Copiar formato</button></div><textarea id="reqFormattedText_${esc(t.id)}" rows="15" data-ch="reqField" data-id="${esc(t.id)}" data-k="formattedRequest">${esc(r.formattedRequest)}</textarea></div>` : ''}
+  </section>
   ${sec('01 · Control y datos generales', field('ticketId','Ticket Zendesk') + field('externalRef','Referencia externa / Ivanti') + field('documentStatus','Estado del documento','Borrador / En levantamiento / Para evaluación técnica / Aprobado') + field('client','Cliente') + field('platform','Plataforma / servicio') + field('costCenter','Centro de costo del cliente') + field('clientManager','Gestor del cliente') + field('inferenceManager','Gestor de Inference Labs 9') + field('projectManager','Project Manager responsable') + field('title','Título del requerimiento') + field('requestDate','Fecha de recepción','', 'date') + field('expectedDate','Fecha esperada de atención','', 'date') + field('priority','Prioridad solicitada y sustento','Alta / media / baja / por definir') + field('serviceType','Tipo de servicio / contrato','Bolsa de horas / proyecto / garantía / por definir') + field('classificationEvaluated','Clasificación preliminar','Proyecto nuevo / evolutivo / deuda técnica / incidencia / consulta'), true)}
   ${sec('02 · Contactos y aprobaciones', field('requesterArea','Área solicitante') + field('requesterName','Nombre del solicitante') + field('requesterEmail','Correo del solicitante') + field('approvalArea','Área que aprueba') + field('approvalName','Aprobador del cliente') + field('approvalEmail','Correo del aprobador') + field('tiArea','Área de TI del cliente') + field('tiName','Aprobador / referente de TI') + field('tiEmail','Correo de TI') + field('technicalContact','Referente técnico del cliente') + field('businessOwner','Responsable de negocio / usuario clave'))}
   ${sec('03 · Contexto, problema y objetivo', area('currentSituation','Situación actual','Cómo funciona hoy. Incluir ejemplos, limitaciones y evidencia.',4) + area('problemNeed','Problema o necesidad','Qué no funciona, qué demora, qué riesgo existe o qué oportunidad se busca atender.',3) + area('objective','Objetivo del requerimiento','Resultado que el cliente necesita obtener, no solo la solución que propone.',3) + area('affectedUsers','Usuarios y áreas impactadas','Perfiles, áreas, canales y volumen aproximado.',3) + area('impactNoAction','Impacto de no atenderlo','Consecuencias operativas, comerciales, de servicio o cumplimiento.',3))}
@@ -2539,6 +2631,7 @@ function requirementTab(t) {
 function requirementDocHTML(t) {
   const r = { ...defaultRequirement(t), ...(t.requirement || {}) };
   const fields = [
+    ['00. Texto original y formato organizado', [['Mensaje original del cliente / Slack / correo',r.originalRequest],['Formato estructurado por PM Assistant (borrador)',r.formattedRequest]]],
     ['01. Control y datos generales', [['Ticket Zendesk',r.ticketId],['Referencia externa',r.externalRef],['Estado del documento',r.documentStatus],['Etapa del procedimiento',r.workflowStage||'Pendiente'],['Formato recibido el',r.receivedAt?fmtTS(r.receivedAt):'Pendiente'],['Recibido por',r.receivedBy||'Pendiente'],['Comprensión confirmada el',r.understoodAt?fmtTS(r.understoodAt):'Pendiente'],['Comprendido por',r.understoodBy||'Pendiente'],['Evaluación IA',r.evaluatedAt?fmtTS(r.evaluatedAt):'Pendiente'],['Evaluado por',r.evaluatedBy||'Pendiente'],['Cliente',r.client],['Plataforma / servicio',r.platform],['Centro de costo',r.costCenter],['Gestor del cliente',r.clientManager],['Gestor de Inference Labs 9',r.inferenceManager],['Project Manager',r.projectManager],['Título',r.title],['Fecha de recepción',r.requestDate],['Fecha esperada',r.expectedDate],['Prioridad',r.priority],['Tipo de servicio',r.serviceType],['Clasificación preliminar',r.classificationEvaluated]]],
     ['02. Contactos y aprobaciones', [['Solicitante',`${r.requesterName} · ${r.requesterArea} · ${r.requesterEmail}`],['Aprobador del cliente',`${r.approvalName} · ${r.approvalArea} · ${r.approvalEmail}`],['Aprobación TI',`${r.tiName} · ${r.tiArea} · ${r.tiEmail}`],['Referente técnico',r.technicalContact],['Responsable de negocio',r.businessOwner]]],
     ['03. Contexto, problema y objetivo', [['Situación actual',r.currentSituation],['Problema o necesidad',r.problemNeed],['Objetivo',r.objective],['Usuarios y áreas impactadas',r.affectedUsers],['Impacto de no atender',r.impactNoAction]]],
@@ -5327,6 +5420,18 @@ Object.assign(ACT, {
     openAiMenu();
   },
   triageEval: d => evaluateRequirement(T_(d.id)),
+  reqAnalyzeText: async d => {
+    const t = T_(d.id);
+    if (!t || !isAdmin()) return toast('Solo el administrador principal puede organizar requerimientos con IA.', 'err');
+    const input = document.getElementById('reqOriginalRequest_' + String(d.id));
+    const original = String(input?.value ?? t.requirement?.originalRequest ?? '').trim();
+    if (!original) return toast('Pega primero el texto original del requerimiento.', 'err');
+    t.requirement = t.requirement || defaultRequirement(t);
+    t.requirement.originalRequest = original.slice(0, 30000);
+    auditTicket(t, 'Pegó texto original del requerimiento', `${t.requirement.originalRequest.length} caracteres guardados para evaluación`);
+    save(900);
+    await evaluateRequirement(t, { force: true, applyTemplate: true });
+  },
   triageCopy: d => { const t=T_(d.id), x=t?.triage?.data; if(!x) return; const msg=x.message_to_team||x.slack_message||`Buenas tardes, recibí el requerimiento de ${t.client||'este cliente'} (#${t.id}). ${x.executive_summary||t.subject}\n\nRuta sugerida: ${ROUTE_LABEL[x.route?.decision]||x.route?.decision||'Por definir'}. Pendientes por confirmar: ${(x.quality?.missing||[]).join('; ')||'revisar con el equipo'}.`; copy(msg); },
   triageApply: d => { const t=T_(d.id), x=t?.triage?.data; if(!x) return; if(!confirm(`¿Confirmas clasificar el ticket #${t.id} como «${TRIAGE_LABEL[x.classification]||x.classification}»?`)) return; const map={proyecto_nuevo:'pry',evolutivo:'evo',deuda_tecnica:'dt'}; if(map[x.classification]) t.type=map[x.classification]; t.triage.appliedAt=Date.now(); t.triage.appliedBy=meName(); auditTicket(t,'Confirmó clasificación de requerimiento',TRIAGE_LABEL[x.classification]||x.classification); save(); render(); toast('Clasificación confirmada y registrada.'); },
   triageRoute: d => triageRouteModal(d.id),
@@ -5335,7 +5440,7 @@ Object.assign(ACT, {
   triageDeriveTech: d => { const t=T_(d.id), x=t?.triage?.data; if(!t||!x||!t.triage?.decision)return; if(!x.route?.ready_for_technology||t.triage?.decision?.routeCode!=='evaluacion_tecnica'||!t.triage?.decision?.readyForTechnology)return toast('La evaluación y la decisión del PM no habilitan todavía la derivación formal a Tecnología.','err'); if(!confirm('¿Confirmas la derivación del requerimiento a Tecnología? Esta acción quedará registrada con tu usuario.'))return; t.requirement=t.requirement||defaultRequirement(t); t.requirement.workflowStage='technology';t.requirement.derivedAt=Date.now();t.requirement.derivedBy=meName();t.requirement.documentStatus='Para evaluación técnica';t.internal='Listo para Tecnología'; if(!(t.steps||[]).some(s=>norm(s.text)==='evaluacion tecnica del requerimiento'))pushStep(t,'siguiente',{texto:'Evaluación técnica del requerimiento',responsable:'inference',encargado:t.triage.decision.owner||'Tecnología'},'Manual'); auditTicket(t,'Derivó requerimiento a Tecnología',t.triage.decision.reason||'Derivación aprobada por el PM');save();render();toast('Derivación a Tecnología registrada.'); },
   pmPlaybookSave: () => { S.settings.pmPlaybook = String(($('#pmPlaybookDraft')||{}).value||'').trim().slice(0,3500); auditAdmin('Actualizó criterios del PM Assistant',''); save(); render(); toast('Criterios guardados. PM Assistant los utilizará en próximos análisis.'); },
   triageAddRule: d => { const t=T_(d.id), candidate=String(t?.triage?.data?.admin_recommendation?.learning_candidate||'').trim(); if(!candidate) return; const cur=String(S.settings.pmPlaybook||''); if(cur.toLowerCase().includes(candidate.toLowerCase())) return toast('Ese criterio ya está guardado.'); if(!confirm('¿Guardar este criterio para futuras evaluaciones? Solo se añadirá si lo confirmas.')) return; S.settings.pmPlaybook=(cur?cur+'\n':'')+'- '+candidate; S.settings.pmPlaybook=S.settings.pmPlaybook.slice(0,3500); auditAdmin('Añadió criterio de aprendizaje del PM Assistant',candidate); save(); render(); toast('Criterio guardado para próximas evaluaciones.'); },
-  reqFromTriage: d => { const t=T_(d.id), x=t?.triage?.data; if(!x) return; const r=t.requirement=t.requirement||defaultRequirement(t); r.client=t.client||r.client; r.title=t.subject||r.title; r.serviceType=TRIAGE_LABEL[x.classification]||r.serviceType; r.classificationEvaluated=TRIAGE_LABEL[x.classification]||x.classification||r.classificationEvaluated; r.currentSituation=x.current_situation||r.currentSituation; r.objective=x.objective||r.objective; r.functionalScope=(x.scope_in||[]).join('\n'); r.exclusions=(x.scope_out||[]).join('\n'); r.businessRules=(x.business_rules||[]).join('\n'); r.dependencies=(x.dependencies||[]).join('\n'); r.risks=(x.risks||[]).join('\n'); r.routeDecision=ROUTE_LABEL[x.route?.decision]||x.route?.decision||''; r.routeReason=x.route?.reason||''; r.pendingInfo=(x.quality?.missing||[]).join('\n'); r.qualityStatus=x.quality?.status||''; r.reviewOutcome=x.route?.decision||''; r.nextOwner=x.route?.next_owner||''; r.readyForTechnology=x.route?.ready_for_technology?'Sí':'No'; r.blockers=(x.quality?.questions||[]).join('\n'); auditTicket(t,'Trasladó recomendación de IA al formato de requerimientos','Revisar y completar antes de derivar'); save(); render(); toast('Datos de la evaluación trasladados a la ficha. Revisa y completa.'); },
+  reqFromTriage: d => { const t=T_(d.id), x=t?.triage?.data; if(!x) return; const r=t.requirement=t.requirement||defaultRequirement(t); r.client=t.client||r.client; r.title=t.subject||r.title; r.serviceType=TRIAGE_LABEL[x.classification]||r.serviceType; applyTriageTemplateToRequirement(t,{onlyEmpty:false}); auditTicket(t,'Trasladó recomendación de IA al formato de requerimientos','Revisar y completar antes de derivar'); save(); render(); toast('Datos y estructura de la evaluación trasladados a la ficha. Revisa y completa.'); },
   reqExport: d => { const t=T_(d.id); if(!t) return; download(`Requerimiento-${t.id}-${(t.client||'Cliente').replace(/[^a-z0-9]+/gi,'-')}.doc`, requirementDocHTML(t), 'application/msword'); },
   ticketAclLoad: async d => { if(!canOpenTicket(d.id)) return; try { const j=await api('/ticket-access?ticket='+encodeURIComponent(d.id)); UI.ticketAcl[d.id]=j; render(); } catch(e) { toast('No se pudo cargar el acceso: '+e.message,'err'); } },
   ticketAclSave: async d => { if(!isAdmin()) return; const channelId=($('#acl_channel')||{}).value||''; const selectedChannel=C.channels.find(c=>String(c.id)===String(channelId)); if(channelId && (!selectedChannel || selectedChannel.is_member===false)) return toast('Invita primero al bot de PM Hub al canal seleccionado.','err'); try { await api('/ticket-access',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({ticket:d.id,channelId,manualUsers:[]})}); const j=await api('/ticket-access?ticket='+encodeURIComponent(d.id)); UI.ticketAcl[d.id]=j; const t=T_(d.id); if(t){t.slackId=channelId; const ch=C.channels.find(x=>x.id===channelId); t.slackName=ch?ch.name:''; if(channelId) S.slackNoTicket=(S.slackNoTicket||[]).filter(x=>String(x)!==String(channelId)); save();} render(); toast('Canal de Slack actualizado. El acceso depende de la membresía real.'); } catch(e) { toast('No se pudo guardar el canal: '+e.message,'err'); } },
