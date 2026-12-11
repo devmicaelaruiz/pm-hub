@@ -4,7 +4,7 @@
    Web estática (GitHub Pages) + proxy Cloudflare Worker (Zendesk, Slack, IA)
    ===================================================================== */
 
-const VERSION = 'v5.10.12 · Evaluación asistida de requerimientos';
+const VERSION = 'v5.10.14 · Documento de requerimiento estructurado';
 const DEFAULT_WORKER_URL = String((window.PM_HUB_CONFIG && window.PM_HUB_CONFIG.workerUrl) || '').trim().replace(/\/+$/, '');
 
 /* ---------- utilidades ---------- */
@@ -2441,7 +2441,7 @@ const TRIAGE_SCHEMA = `Devuelve SOLO JSON válido con esta estructura: {
     "test_scenarios":["escenarios positivos, negativos y excepciones por validar"],
     "pending_info":["información faltante y quién debería confirmarla"],
     "references":["adjuntos, enlaces o tickets mencionados en el texto"],
-    "formatted_text":"requerimiento estructurado en español, listo para revisar y compartir. No lo reduzcas a un resumen corto: conserva el detalle funcional necesario. Usa esta plantilla de mensaje profesional: saludo y contexto indicando el cliente; 🎯 Objetivo; 📋 ¿Qué se necesita evaluar? con apartados numerados y subapartados para cambios, validaciones, reglas y escenarios; 🔄 Flujo esperado paso a paso, separando claramente las condiciones y resultados; 📌 Información que debe confirmarse, con preguntas concretas; ⚠️ Riesgos, dependencias e integraciones; 🧪 Criterios de aceptación verificables; 📎 Documentación, adjuntos y tickets relacionados. Mantén nombres, números, plataformas, audios, mensajes, enlaces y reglas del texto original. Diferencia hechos confirmados, propuestas del cliente y preguntas pendientes. No inventes datos técnicos, esfuerzo, fechas ni factibilidad. Si un dato no está disponible, escribe Pendiente de confirmar."
+    "formatted_text":"DOCUMENTO FINAL COMPLETO Y YA REDACTADO, listo para revisar y compartir; NO devuelvas una plantilla vacía, un esquema, instrucciones para llenar ni campos en blanco. Completa cada sección con los datos concretos del mensaje original y del ticket. Nunca uses marcadores como [cliente], [describir], [completar], ni numeraciones vacías como 1. o 2. Si un dato realmente falta, escribe Pendiente de confirmar con el cliente y formula la pregunta concreta en la sección de pendientes. Conserva el detalle funcional, no lo reduzcas a un resumen. Estructura como mensaje profesional: saludo y contexto con el cliente y el asunto; 🎯 Objetivo redactado; 📋 ¿Qué se necesita evaluar? con apartados numerados y subapartados para cambios, validaciones, reglas y escenarios; 🔄 Flujo esperado paso a paso con bifurcaciones y resultados; 📌 Información por confirmar con preguntas concretas; ⚠️ Riesgos, dependencias e integraciones; 🧪 Criterios de aceptación verificables o pendientes de definición; 📎 Documentación, adjuntos y tickets relacionados. Mantén nombres, números, plataformas, audios, mensajes, enlaces y reglas del texto original. Diferencia hechos confirmados, propuestas del cliente y preguntas pendientes. No inventes datos técnicos, esfuerzo, fechas, aprobaciones ni factibilidad."
   },
   "quality":{"score":0,"status":"completo|parcial|insuficiente","checks":[{"item":"objetivo|situación actual|alcance|flujo actual|flujo esperado|reglas de negocio|criterios de aceptación|plataforma|integraciones|datos y seguridad|aprobador|pruebas","status":"ok|missing|unclear","evidence":"..."}],"missing":["..."],"questions":["pregunta concreta y a quién dirigirla"]},
   "route":{"decision":"coordinar_cliente|solicitar_informacion|analisis_funcional|evaluacion_tecnica|soporte|priorizacion","reason":"...","next_owner":"Cliente|Project Manager|Analista funcional|Tecnología|QA|Soporte","ready_for_technology":false,"prerequisites":["..."]},
@@ -2467,6 +2467,160 @@ function triageValueText(value) {
   if (value === null || value === undefined) return '';
   return String(value).trim();
 }
+function requirementDocValues(value) {
+  if (Array.isArray(value)) return value.map(x => String(x ?? '').trim()).filter(Boolean);
+  const text = String(value ?? '').trim();
+  return text ? text.split(/\r?\n/).map(x => x.trim()).filter(Boolean) : [];
+}
+function requirementDocPlaceholder(text) {
+  const s = String(text || '').trim();
+  if (!s) return true;
+  if (/\[(?:cliente|describir|completar|indicar|pendiente|nombre|sistema|dato)[^\]]*\]/i.test(s)) return true;
+  if (/Objetivo\s*:\s*(?:\r?\n\s*){1,2}(?:📋|¿Qué se necesita evaluar)/i.test(s)) return true;
+  if (/¿Qué se necesita evaluar\??\s*:?\s*\r?\n\s*1\.\s*\r?\n\s*2\./i.test(s)) return true;
+  return false;
+}
+function buildRequirementDocumentText(t, data = t?.triage?.data || {}) {
+  const tpl = data?.requirement_template || {};
+  const client = String(t?.client || 'cliente').trim();
+  const subject = String(t?.subject || '').trim();
+  const lines = [];
+  lines.push(`Buenas tardes, se recibe el requerimiento de ${client} para evaluar su factibilidad técnica y alcance${subject ? `: ${subject}` : '.'}`);
+  const context = requirementDocValues(tpl.current_situation || data.current_situation);
+  const need = requirementDocValues(tpl.problem_need);
+  if (context.length) lines.push('', `**Situación actual:** ${context.join(' ')}`);
+  if (need.length) lines.push(`**Necesidad identificada:** ${need.join(' ')}`);
+
+  lines.push('', '🎯 Objetivo');
+  const objective = requirementDocValues(tpl.objective || data.objective);
+  lines.push(objective.length ? objective.join(' ') : 'Pendiente de confirmar con el cliente.');
+
+  lines.push('', '📋 ¿Qué se necesita evaluar?');
+  const scope = requirementDocValues(tpl.scope_in || data.scope_in);
+  const rules = requirementDocValues(tpl.business_rules || data.business_rules);
+  const scenarios = requirementDocValues(tpl.alternative_scenarios);
+  const platforms = requirementDocValues(tpl.platforms);
+  const integrations = requirementDocValues(tpl.integrations);
+  const dataInvolved = requirementDocValues(tpl.data_involved);
+  const scopeOut = requirementDocValues(tpl.scope_out || data.scope_out);
+  const evaluationItems = [];
+  const addItem = (label, values) => { if (values.length) evaluationItems.push(`**${label}:** ${values.join('; ')}`); };
+  addItem('Alcance funcional', scope);
+  addItem('Reglas de negocio y validaciones', rules);
+  addItem('Escenarios alternativos', scenarios);
+  addItem('Plataformas involucradas', platforms);
+  addItem('Integraciones y datos', [...integrations, ...dataInvolved]);
+  addItem('Fuera de alcance / por definir', scopeOut);
+  if (evaluationItems.length) evaluationItems.forEach((item, i) => lines.push(`${i + 1}. ${item}`));
+  else lines.push('1. El alcance funcional, las reglas y las validaciones deben precisarse con el cliente.');
+
+  lines.push('', '🔄 Flujo esperado');
+  const flow = requirementDocValues(tpl.expected_flow || data.expected_flow);
+  if (flow.length) flow.forEach((step, i) => lines.push(`${i + 1}. ${step}`));
+  else lines.push('Pendiente de detallar con el cliente, incluyendo las condiciones, excepciones y resultado de cada escenario.');
+
+  lines.push('', '📌 Información que debe confirmarse');
+  const pending = [...requirementDocValues(tpl.pending_info), ...requirementDocValues(data.quality?.missing), ...requirementDocValues(data.quality?.questions)];
+  const uniquePending = [...new Set(pending)];
+  if (uniquePending.length) uniquePending.forEach((item, i) => lines.push(`${i + 1}. ${item}`));
+  else lines.push('No se identificaron preguntas explícitas en el análisis. El PM debe confirmar que el alcance y las reglas estén completos antes de avanzar.');
+
+  lines.push('', '⚠️ Riesgos, dependencias e integraciones');
+  const riskItems = [
+    ...requirementDocValues(tpl.risks || data.risks),
+    ...requirementDocValues(tpl.dependencies || data.dependencies),
+    ...requirementDocValues(data.technical_considerations)
+  ];
+  if (riskItems.length) riskItems.forEach((item, i) => lines.push(`${i + 1}. ${item}`));
+  else lines.push('Pendiente de evaluación técnica y de confirmación de dependencias externas.');
+
+  lines.push('', '🧪 Criterios de aceptación');
+  const criteria = requirementDocValues(tpl.acceptance_criteria);
+  if (criteria.length) criteria.forEach((item, i) => lines.push(`${i + 1}. ${item}`));
+  else lines.push('Pendiente de definir con el cliente. Los criterios deberán ser verificables y acordarse antes de iniciar las pruebas.');
+
+  lines.push('', '📎 Documentación y referencias');
+  const refs = requirementDocValues(tpl.references);
+  if (refs.length) refs.forEach((item, i) => lines.push(`${i + 1}. ${item}`));
+  else lines.push('Revisar los adjuntos y antecedentes mencionados en el ticket antes de cerrar la evaluación.');
+  if (t?.id) lines.push(`Ticket relacionado: #${t.id}${subject ? ` · ${subject}` : ''}`);
+  return lines.join('\n');
+}
+function requirementInlineHTML(value) {
+  return esc(value)
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/`([^`]+)`/g, '<code>$1</code>');
+}
+function requirementLinesHTML(lines) {
+  let html = '';
+  let i = 0;
+  while (i < lines.length) {
+    if (!String(lines[i] || '').trim()) { i++; continue; }
+    const line = String(lines[i]).trim();
+    const ordered = /^(\d+)[.)]\s+/.test(line);
+    const bullet = /^[-*•]\s+/.test(line);
+    if (ordered || bullet) {
+      const tag = ordered ? 'ol' : 'ul';
+      const items = [];
+      while (i < lines.length) {
+        const current = String(lines[i] || '').trim();
+        const matches = ordered ? /^(\d+)[.)]\s+(.+)$/.exec(current) : /^[-*•]\s+(.+)$/.exec(current);
+        if (!matches) break;
+        items.push(`<li>${requirementInlineHTML(ordered ? matches[2] : matches[1])}</li>`);
+        i++;
+      }
+      html += `<${tag}>${items.join('')}</${tag}>`;
+      continue;
+    }
+    const paragraph = [];
+    while (i < lines.length && String(lines[i] || '').trim() &&
+      !/^(\d+)[.)]\s+/.test(String(lines[i]).trim()) &&
+      !/^[-*•]\s+/.test(String(lines[i]).trim())) {
+      paragraph.push(String(lines[i]).trim());
+      i++;
+    }
+    if (paragraph.length) html += `<p>${paragraph.map(requirementInlineHTML).join(' ')}</p>`;
+  }
+  return html;
+}
+function requirementDocumentHTML(t, text) {
+  const normalized = String(text || '').replace(/\r\n/g, '\n').trim();
+  const lines = normalized.split('\n');
+  const sections = [];
+  let current = { title: 'Contexto del requerimiento', lines: [] };
+  const headingPattern = /^(🎯|📋|🔄|📌|⚠️|🧪|📎)\s*(.+)$/;
+  const plainHeadings = /^(objetivo|¿qué se necesita evaluar\??|flujo esperado|información (?:que|por) confirmar|información pendiente|riesgos(?:, dependencias e integraciones)?|criterios de aceptación|documentación y (?:adjuntos|referencias))\s*:?\s*$/i;
+  const flush = () => {
+    if (current.lines.some(x => String(x).trim())) sections.push(current);
+  };
+  lines.forEach(raw => {
+    const line = String(raw || '').trim();
+    const clean = line.replace(/^\*\*(.+)\*\*:?$/, '$1').replace(/:$/, '').trim();
+    const emojiHeading = headingPattern.exec(clean);
+    const plainHeading = plainHeadings.test(clean);
+    if (emojiHeading || plainHeading) {
+      flush();
+      current = { title: clean, lines: [] };
+    } else {
+      current.lines.push(raw);
+    }
+  });
+  flush();
+  const body = sections.map(section => {
+    const heading = section.title === 'Contexto del requerimiento' ? '' : `<h4>${esc(section.title)}</h4>`;
+    return `<section class="req-doc-section">${heading}${requirementLinesHTML(section.lines)}</section>`;
+  }).join('');
+  const r = t?.requirement || {};
+  return `<article class="req-document">
+    <header class="req-document-header">
+      <div><span class="req-document-kicker">DOCUMENTO DE REQUERIMIENTO</span><h3>${esc(r.title || t?.subject || 'Requerimiento')}</h3><p>${esc(t?.client || 'Cliente sin identificar')} · Ticket #${esc(t?.id || '')}</p></div>
+      <span class="req-document-status">Generado con PM Assistant</span>
+    </header>
+    <div class="req-document-body">${body || '<section class="req-doc-section"><p>El documento se generará al organizar el texto con IA.</p></section>'}</div>
+    <footer class="req-document-footer">Documento elaborado a partir del texto original y del contexto disponible del ticket. Los puntos pendientes se mantienen identificados para validación del PM.</footer>
+  </article>`;
+}
+
 function applyTriageTemplateToRequirement(t, { onlyEmpty = true } = {}) {
   const data = t?.triage?.data;
   if (!t || !data) return 0;
@@ -2507,7 +2661,8 @@ function applyTriageTemplateToRequirement(t, { onlyEmpty = true } = {}) {
   put('routeReason', data.route?.reason);
   put('nextOwner', data.route?.next_owner);
   put('readyForTechnology', data.route?.ready_for_technology ? 'Sí' : 'No');
-  put('formattedRequest', tpl.formatted_text || data.formatted_requirement, true);
+  const aiFormatted = triageValueText(tpl.formatted_text || data.formatted_requirement);
+  put('formattedRequest', requirementDocPlaceholder(aiFormatted) ? buildRequirementDocumentText(t, data) : aiFormatted, true);
   return changed;
 }
 async function evaluateRequirement(t, options = {}) {
@@ -2526,7 +2681,7 @@ async function evaluateRequirement(t, options = {}) {
     const readableFields = zdFields(t).map(x => `${x.title}: ${x.value}`).join('\n').slice(0, 4200);
     const playbook = String(S.settings.pmPlaybook || '').trim().slice(0, 2500);
     const user = `Fecha actual: ${todayStr()}\nTicket: #${t.id}\nCliente: ${t.client || 'No identificado'}\nFormulario Zendesk: ${t.formName || ''}\nTipo detectado por formulario (orientativo): ${TYPES[t.type] || t.type}\nAsunto: ${t.subject}\n\nTEXTO ORIGINAL DEL REQUERIMIENTO PEGADO POR EL PM (fuente principal; respeta su contenido):\n${originalRequest || '(No se pegó texto adicional; utiliza el contexto del ticket y los campos existentes.)'}\n\nCampos de Zendesk con sus nombres:\n${readableFields || '(sin campos personalizados legibles)'}\nContexto reciente de Zendesk y Slack:\n${ctxTicket(t, 5200, 3200)}\nContexto manual añadido por el PM:\n${(UI.extra[t.id] || '').slice(0, 2200)}\nEstado de recepción: ${wr.receivedAt ? 'formato recibido' : 'formato aún no marcado como recibido'}.\nConfirmación humana de comprensión: ${wr.understoodAt ? 'confirmada por el PM' : 'pendiente de confirmación del PM'}.\nFormato de requerimientos registrado:\n${JSON.stringify(reqContext).slice(0, 4200)}${playbook ? '\n\nCriterios internos aprobados por el administrador:\n' + playbook : ''}\n\nAnaliza la necesidad y organiza el texto original en la plantilla solicitada. Conserva la estructura y los datos concretos del mensaje, incluidos nombres de clientes, números, plataformas, reglas, audios, rutas y referencias. No omitas detalles funcionales por resumir. Distingue explícitamente lo confirmado, lo propuesto por el cliente y lo que debe confirmarse. Si se menciona un archivo adjunto cuyo contenido no está disponible, no supongas qué contiene: registra que debe revisarse. Completa los campos estructurados solo con evidencia del texto o del contexto del ticket. Si no hay evidencia, deja el campo vacío y añade una pregunta concreta a información pendiente.\n\nEvalúa si la información alcanza para coordinar, solicitar datos, hacer análisis funcional o pasar a evaluación técnica. Comprueba la calidad del formato de requerimientos. Aplica el procedimiento interno documentado y alineado al SGSI basado en ISO/IEC 27001: recepción del formato, comprensión humana del requerimiento, evaluación de riesgos y recomendación previa a la derivación. No afirmes que la norma prescribe exactamente estas etapas ni que el flujo garantiza certificación. Si el formato no está marcado como recibido o la comprensión humana sigue pendiente, indícalo como brecha y recomienda qué confirmar. No bloquees la evaluación por esos campos. No apliques ningún cambio a clasificación, estado, responsables, tareas, fechas o derivación; solo recomienda y genera un borrador editable.\n\n${TRIAGE_SCHEMA}`;
-    const data = parseJSON(await ai('Eres PM Assistant, asesor privado del administrador de Inference Labs 9. Evalúas y estructuras requerimientos para que el Project Manager pueda comprenderlos, confirmar su alcance y decidir el siguiente paso. Cuando recibas texto pegado, trátalo como fuente principal; conserva sus datos y no inventes información. Genera una plantilla profesional, clara y parecida a un mensaje de levantamiento de requerimiento para Slack. Evita derivaciones prematuras y compromisos no validados. El mensaje compartible debe estar redactado como si lo enviara el propio Project Manager, en primera persona. La recomendación para el administrador es independiente y privada.', user, { json: true, tries: 2, module: 'intake' }));
+    const data = parseJSON(await ai('Eres PM Assistant, asesor privado del administrador de Inference Labs 9. Evalúas y estructuras requerimientos para que el Project Manager pueda comprenderlos, confirmar su alcance y decidir el siguiente paso. Cuando recibas texto pegado, trátalo como fuente principal; conserva sus datos y no inventes información. Genera el documento final ya redactado y completado, con una plantilla profesional parecida a un mensaje de levantamiento de requerimiento para Slack. Nunca devuelvas una plantilla vacía, un ejemplo con campos en blanco, instrucciones para completar ni marcadores como [cliente]. Usa los datos reales del texto original y del ticket; cuando falte un dato, escribe Pendiente de confirmar con el cliente y formula la pregunta concreta. Evita derivaciones prematuras y compromisos no validados. El mensaje compartible debe estar redactado como si lo enviara el propio Project Manager, en primera persona. La recomendación para el administrador es independiente y privada.', user, { json: true, tries: 2, module: 'intake' }));
     t.triage = { at: Date.now(), ticketUpdatedAt: t.updatedAt || '', slackTs: t.lastSlackTs || '0', status: 'evaluado', data };
     t.requirement = t.requirement || defaultRequirement(t);
     t.requirement.workflowStage = 'evaluated';
@@ -2565,7 +2720,9 @@ function requirementComposerHTML(t) {
   const busy = !!UI.busy['triage' + t.id];
   const missing = d?.quality?.missing || [];
   const route = d?.route || {};
-  const generated = String(r.formattedRequest || '').trim();
+  let generated = String(r.formattedRequest || '').trim();
+  if (generated && requirementDocPlaceholder(generated)) generated = buildRequirementDocumentText(t, d || {});
+  if (!generated && d) generated = buildRequirementDocumentText(t, d);
   const originalId = `reqComposerOriginal_${esc(t.id)}`;
   const outputId = `reqComposerFormatted_${esc(t.id)}`;
   return `<div class="req-composer-modal">
@@ -2575,13 +2732,18 @@ function requirementComposerHTML(t) {
     </header>
     <div class="req-composer-steps"><span><b>1</b> Pega el mensaje original</span><span><b>2</b> Organiza con IA</span><span><b>3</b> Revisa y guarda</span></div>
     <section class="req-composer-source">
-      <div class="req-composer-section-head"><div><h3>Texto original del cliente</h3><p>Pega el mensaje completo de Slack, correo, Zendesk o el documento de levantamiento. Conserva numeraciones, reglas, enlaces y escenarios.</p></div><span class="pill p-inference">Fuente original</span></div>
-      <label class="req-field"><span>Requerimiento recibido</span><textarea id="${originalId}" rows="10" ${editable ? '' : 'readonly'} maxlength="30000" placeholder="Buenas tardes, llegó este requerimiento de [cliente] para evaluar factibilidad técnica y alcance…\n\n🎯 Objetivo:\n\n📋 ¿Qué se necesita evaluar?\n1.\n2.\n\n🔄 Flujo esperado:\n\n📌 Información por confirmar:\n\n📎 Adjuntos y referencias…">${esc(r.originalRequest || '')}</textarea></label>
-      <div class="req-composer-actions"><span class="muted sm">La IA tomará este texto como fuente principal y lo contrastará con el ticket. No completará datos por suposición.</span><div class="row wrap">${editable ? `<button class="btn" data-act="reqComposerSave" data-id="${esc(t.id)}">Guardar texto</button>` : ''}${isAdmin() ? `<button class="btn pri" data-act="reqAnalyzeText" data-id="${esc(t.id)}" ${busy || aiQuotaRemaining() === 0 ? 'disabled' : ''}>${ic('spark',14)} ${busy ? 'Organizando…' : 'Organizar con IA · 1 consulta'}</button>` : ''}</div></div>
+      <div class="req-composer-section-head"><div><h3>1. Texto original del cliente</h3><p>Pega el mensaje tal como lo recibiste por Slack, correo, Zendesk o documento. Este texto se conserva como fuente y no será reemplazado por la plantilla.</p></div><span class="pill p-inference">Fuente original</span></div>
+      <label class="req-field"><span>Mensaje original recibido</span><textarea id="${originalId}" rows="9" ${editable ? '' : 'readonly'} maxlength="30000" placeholder="Pega aquí el mensaje original completo del cliente. No lo conviertas en plantilla ni completes estos campos; PM Assistant lo organizará por ti.">${esc(r.originalRequest || '')}</textarea></label>
+      <div class="req-composer-actions"><span class="muted sm">La IA interpretará el mensaje y el contexto del ticket. El resultado será un documento ya redactado; no una plantilla vacía.</span><div class="row wrap">${editable ? `<button class="btn" data-act="reqComposerSave" data-id="${esc(t.id)}">Guardar texto original</button>` : ''}${isAdmin() ? `<button class="btn pri" data-act="reqAnalyzeText" data-id="${esc(t.id)}" ${busy || aiQuotaRemaining() === 0 ? 'disabled' : ''}>${ic('spark',14)} ${busy ? 'Generando documento…' : 'Generar requerimiento con IA · 1 consulta'}</button>` : ''}</div></div>
     </section>
     ${d ? `<section class="req-composer-ai-summary"><div class="row wrap"><span class="pill p-inference">${esc(TRIAGE_LABEL[d.classification] || d.classification || 'Evaluación disponible')}</span><span class="pill ${d.confidence === 'alta' ? 'p-green' : d.confidence === 'baja' ? 'p-red' : 'p-cliente'}">Confianza ${esc(d.confidence || '—')}</span><span class="pill ${d.quality?.status === 'completo' ? 'p-green' : d.quality?.status === 'insuficiente' ? 'p-red' : 'p-cliente'}">Información ${esc(d.quality?.status || 'por revisar')} · ${Number(d.quality?.score || 0)}%</span></div><div class="req-composer-route"><b>Ruta sugerida: ${esc(ROUTE_LABEL[route.decision] || route.decision || 'Por definir')}</b><span>${esc(route.reason || '')}</span><small>Es una recomendación para el PM; no ejecuta una derivación.</small></div>${missing.length ? `<div class="req-composer-missing"><b>Información que falta confirmar</b><ul>${missing.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}</section>` : ''}
-    ${generated ? `<section class="req-composer-result"><div class="req-composer-section-head"><div><h3>Plantilla estructurada por PM Assistant</h3><p>Este resultado es un borrador editable. Corrige lo necesario antes de compartirlo o tomar una decisión.</p></div><button class="btn sm" data-act="copyEl" data-el="${outputId}">${ic('copy',13)} Copiar formato</button></div><textarea id="${outputId}" rows="19" ${editable ? '' : 'readonly'} maxlength="30000" placeholder="El formato organizado aparecerá aquí…">${esc(generated)}</textarea><div class="req-composer-actions"><span class="muted sm">El texto original y este borrador se guardan en el ticket.</span><div class="row wrap">${editable ? `<button class="btn pri" data-act="reqComposerSave" data-id="${esc(t.id)}">Guardar cambios del formato</button>` : ''}<button class="btn" data-act="reqComposerOpenTicket" data-id="${esc(t.id)}">Abrir ficha completa</button></div></div></section>` : `<section class="req-composer-template-preview"><h3>La plantilla que se generará</h3><div class="req-template-grid"><div><b>🎯 Objetivo</b><span>Necesidad y resultado esperado del cliente.</span></div><div><b>📋 ¿Qué se necesita evaluar?</b><span>Cambios funcionales, validaciones, reglas y escenarios numerados.</span></div><div><b>🔄 Flujo esperado</b><span>Pasos del proceso y decisiones para cada escenario.</span></div><div><b>📌 Información por confirmar</b><span>Preguntas concretas y datos que aún faltan.</span></div><div><b>⚠️ Riesgos y dependencias</b><span>Integraciones, sistemas involucrados y limitaciones.</span></div><div><b>🧪 Criterios de aceptación</b><span>Resultados verificables para validar el requerimiento.</span></div><div><b>📎 Documentación y adjuntos</b><span>Archivos, enlaces y tickets relacionados.</span></div></div><p class="muted sm">Primero pega el requerimiento y pulsa «Organizar con IA». La IA conservará el detalle del mensaje y dejará vacíos los datos no proporcionados.</p></section>`}
-    <footer class="req-composer-bottom"><span class="muted sm">La evaluación no deriva automáticamente a Tecnología. La decisión y la derivación siguen bajo control del Project Manager.</span><button class="btn" data-act="closeModal">Cerrar</button></footer>
+    ${generated ? `<section class="req-composer-result">
+      <div class="req-composer-section-head"><div><span class="req-intake-kicker">2. RESULTADO GENERADO</span><h3>Requerimiento estructurado y redactado</h3><p>Este es el documento completo, organizado con los datos del cliente. Ya no se muestra como texto pegado: puedes revisarlo visualmente y editar el contenido si lo necesitas.</p></div><button class="btn sm" data-act="copyEl" data-el="${outputId}">${ic('copy',13)} Copiar documento</button></div>
+      ${requirementDocumentHTML(t, generated)}
+      <details class="req-composer-edit"><summary>Editar el texto del documento generado</summary><p class="muted sm">Edita el contenido completo si necesitas ajustar la redacción. Guarda los cambios para actualizar el documento del ticket.</p><textarea id="${outputId}" rows="18" ${editable ? '' : 'readonly'} maxlength="30000">${esc(generated)}</textarea></details>
+      <div class="req-composer-actions"><span class="muted sm">El documento final y el mensaje original se guardan por separado en el ticket.</span><div class="row wrap">${editable ? `<button class="btn pri" data-act="reqComposerSave" data-id="${esc(t.id)}">Guardar documento en el ticket</button>` : ''}<button class="btn" data-act="reqComposerOpenTicket" data-id="${esc(t.id)}">Abrir ficha completa</button></div></div>
+    </section>` : `<section class="req-composer-template-preview"><span class="req-intake-kicker">3. DOCUMENTO FINAL</span><h3>La IA redactará el requerimiento completo</h3><p>Después de pulsar «Generar requerimiento con IA», aquí aparecerá un documento listo para revisar y compartir, con el contenido real del ticket y del mensaje original.</p><div class="req-template-grid"><div><b>🎯 Objetivo</b><span>Redactado con la necesidad real del cliente.</span></div><div><b>📋 Alcance funcional</b><span>Cambios, validaciones, reglas y escenarios explicados.</span></div><div><b>🔄 Flujo esperado</b><span>Pasos y bifurcaciones del proceso.</span></div><div><b>📌 Información por confirmar</b><span>Preguntas concretas, no campos vacíos.</span></div><div><b>⚠️ Riesgos y dependencias</b><span>Sistemas, integraciones y limitaciones identificadas.</span></div><div><b>🧪 Criterios de aceptación</b><span>Resultados verificables o pendientes explícitos.</span></div><div><b>📎 Documentación</b><span>Adjuntos, enlaces y tickets relacionados.</span></div></div></section>`}
+    <footer class="req-composer-bottom"><span class="muted sm">La IA prepara el documento. La evaluación, la confirmación de comprensión y la decisión de derivar a Tecnología siguen bajo tu control.</span><button class="btn" data-act="closeModal">Cerrar</button></footer>
   </div>`;
 }
 
@@ -5490,7 +5652,7 @@ Object.assign(ACT, {
     if (btn) { btn.disabled = true; btn.textContent = 'Organizando con IA…'; }
     const ok = await evaluateRequirement(t, { force: true, applyTemplate: true });
     openModal(requirementComposerHTML(t));
-    if (ok) toast('Plantilla generada. Revisa y guarda los cambios antes de compartirla.');
+    if (ok) toast('Documento completo generado. Revísalo y guarda el resultado en el ticket.');
   },
   triageCopy: d => { const t=T_(d.id), x=t?.triage?.data; if(!x) return; const msg=x.message_to_team||x.slack_message||`Buenas tardes, recibí el requerimiento de ${t.client||'este cliente'} (#${t.id}). ${x.executive_summary||t.subject}\n\nRuta sugerida: ${ROUTE_LABEL[x.route?.decision]||x.route?.decision||'Por definir'}. Pendientes por confirmar: ${(x.quality?.missing||[]).join('; ')||'revisar con el equipo'}.`; copy(msg); },
   triageApply: d => { const t=T_(d.id), x=t?.triage?.data; if(!x) return; if(!confirm(`¿Confirmas clasificar el ticket #${t.id} como «${TRIAGE_LABEL[x.classification]||x.classification}»?`)) return; const map={proyecto_nuevo:'pry',evolutivo:'evo',deuda_tecnica:'dt'}; if(map[x.classification]) t.type=map[x.classification]; t.triage.appliedAt=Date.now(); t.triage.appliedBy=meName(); auditTicket(t,'Confirmó clasificación de requerimiento',TRIAGE_LABEL[x.classification]||x.classification); save(); render(); toast('Clasificación confirmada y registrada.'); },
