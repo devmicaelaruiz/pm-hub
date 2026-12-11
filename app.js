@@ -4,7 +4,7 @@
    Web estática (GitHub Pages) + proxy Cloudflare Worker (Zendesk, Slack, IA)
    ===================================================================== */
 
-const VERSION = 'v5.10.10 · Esfuerzo manual sin horarios';
+const VERSION = 'v5.10.11 · Equipo PM Hub y claves aleatorias';
 const DEFAULT_WORKER_URL = String((window.PM_HUB_CONFIG && window.PM_HUB_CONFIG.workerUrl) || '').trim().replace(/\/+$/, '');
 
 /* ---------- utilidades ---------- */
@@ -769,10 +769,10 @@ async function syncSlack(force = false) {
       C.allowedSlackChannelIds = C.channels.map(c => String(c.id));
       C.workspaceUrl = ch.workspaceUrl || C.workspaceUrl || '';
       C.teamId = ch.teamId || C.teamId || '';
-      if (ch.workerVersion !== '5.10.8') {
+      if (ch.workerVersion !== '5.10.9') {
         UI.slackErr = ch.workerVersion
-          ? `La URL configurada responde con Worker ${ch.workerVersion}. Despliega el Worker v5.10.8 para proteger las fichas Solo Slack; conserva los tokens y la configuración actual.`
-          : 'El Worker no informa su versión. Despliega worker.js v5.10.8; no cambies la API ni los tokens.';
+          ? `La URL configurada responde con Worker ${ch.workerVersion}. Despliega el Worker v5.10.9 para separar las cuentas PM Hub de las identidades Slack; conserva los tokens y la configuración actual.`
+          : 'El Worker no informa su versión. Despliega worker.js v5.10.9; conserva los tokens y la configuración actual.';
       } else UI.slackErr = '';
 
       autoLink();
@@ -1449,9 +1449,20 @@ function statusList() {
 
 /* ---------- usuarios: contraseña aleatoria ---------- */
 function genPass(n = 20) {
-  const a = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789', r = new Uint32Array(n);
-  crypto.getRandomValues(r);
-  return [...r].map(x => a[x % a.length]).join('');
+  // Generación criptográfica con rechazo de bytes para evitar sesgo de módulo.
+  const a = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+  const limit = Math.floor(256 / a.length) * a.length;
+  let pass = '';
+  while (pass.length < n) {
+    const bytes = new Uint8Array(Math.max(32, (n - pass.length) * 2));
+    crypto.getRandomValues(bytes);
+    for (const value of bytes) {
+      if (value >= limit) continue;
+      pass += a[value % a.length];
+      if (pass.length >= n) break;
+    }
+  }
+  return pass;
 }
 
 /* =====================================================================
@@ -3879,10 +3890,10 @@ function usersCard() {
       <td class="muted sm">${u.src === 'env' ? 'Cloudflare' : 'Creado en la web'}</td><td class="sm">${seenTxt(u.seen)}</td>
       <td style="white-space:nowrap">${edit ? (u.active===false ? `<button class="btn sm" data-act="userAccess" data-u="${esc(u.user)}">${ic('edit',13)} Roles y permisos</button> <button class="btn sm pri" data-act="userActivate" data-u="${esc(u.user)}">Reactivar</button>` : `<button class="btn sm" data-act="userAccess" data-u="${esc(u.user)}">${ic('edit', 13)} Roles y permisos</button> <button class="btn sm" data-act="userReset" data-u="${esc(u.user)}">Restablecer clave</button> <button class="btn sm danger" data-act="userDel" data-u="${esc(u.user)}">${ic('trash', 13)} Desactivar</button>`) : ''}</td></tr>`;
   }).join('');
-  const cred = UI.um.cred ? `<div class="aibox" style="margin-top:12px"><h4>Credenciales · copia y entrega al integrante</h4><div>Usuario: <b id="cr_user">${esc(UI.um.cred.user)}</b> · Rol: ${esc(UI.um.cred.roleName || ROLE_LABEL[UI.um.cred.role])} · Acceso: ${esc(scopeTxt(UI.um.cred.clients))}</div><div>Contraseña: <code id="cr_pass">${esc(UI.um.cred.pass)}</code></div><div class="row" style="margin-top:8px"><button class="btn sm" data-act="copyEl" data-el="cr_pass">${ic('copy', 13)} Copiar contraseña</button><button class="btn sm" data-act="copyCred">${ic('copy', 13)} Copiar mensaje</button></div></div>` : '';
+  const cred = UI.um.cred ? `<div class="aibox" style="margin-top:12px"><h4>Clave generada · visible para la administradora</h4><div>Usuario: <b id="cr_user">${esc(UI.um.cred.user)}</b> · Rol: ${esc(UI.um.cred.roleName || ROLE_LABEL[UI.um.cred.role])} · Acceso: ${esc(scopeTxt(UI.um.cred.clients))}</div><div style="margin-top:8px">Contraseña temporal: <code id="cr_pass" style="font-size:15px;user-select:all">${esc(UI.um.cred.pass)}</code></div><p class="muted xs" style="margin-top:8px">Guárdala ahora y entrégala al integrante. Por seguridad, PM Hub conserva solo el hash de la contraseña; si la pierdes, puedes generar otra con «Restablecer clave».</p><div class="row" style="margin-top:8px"><button class="btn sm" data-act="copyEl" data-el="cr_pass">${ic('copy', 13)} Copiar contraseña</button><button class="btn sm" data-act="copyCred">${ic('copy', 13)} Copiar mensaje</button></div></div>` : '';
   const d = UI.um.draft, pf = profDef(d.profile), custom = d.profile === 'custom';
   const create = kvOk ? (UI.um.createOpen ? `<div class="aibox create-user" id="umCreatePanel" style="margin-top:12px">
-      <div class="row sp"><div><h4>Nuevo integrante</h4><p class="muted sm">La contraseña la define el administrador principal. El usuario no podrá cambiarla desde PM Hub.</p></div><button class="btn sm" data-act="userCreateToggle">Cerrar</button></div>
+      <div class="row sp"><div><h4>Nuevo usuario PM Hub</h4><p class="muted sm">PM Hub generará una contraseña aleatoria segura. Solo la administradora podrá verla al crear la cuenta.</p></div><button class="btn sm" data-act="userCreateToggle">Cerrar</button></div>
       <div class="create-user-grid"><label class="lb">Nombre de usuario (inicio de sesión)<input type="text" id="um_user" data-ch="umDraft" data-k="user" placeholder="Ej. maria.perez" value="${esc(d.user)}" autocomplete="off"></label>
       <label class="lb">Perfil<select data-ch="umDraft" data-k="profile">${PROFILES.filter(p => p[0] !== 'admin').map(p => `<option value="${p[0]}" ${p[0] === d.profile ? 'selected' : ''}>${p[1]}</option>`).join('')}</select></label></div>
       <label class="lb">Nombre completo <input type="text" data-ch="umDraft" data-k="displayName" value="${esc(d.displayName || '')}" placeholder="Ej. María Pérez"></label>
@@ -3893,10 +3904,9 @@ function usersCard() {
       ${d.profile === 'client' ? `<div class="role-summary"><b>Acceso de cliente</b><span>Este perfil solo puede consultar el Status publicado.</span></div>` : permissionEditor(d.permissions || pf.permissions, 'umPerm', d.role)}
       <div class="notice-manual-ai">El acceso global está reservado al administrador principal. Los usuarios se crean desde esta página; no debes declararlos como variables individuales en Cloudflare.</div>
       ${!pf.all ? clientPicker(d.clients, 'umClient') : ''}
-      <div class="create-user-grid"><label class="lb">Contraseña inicial<input type="password" id="um_pass" autocomplete="new-password" minlength="8" maxlength="128" placeholder="Mínimo 8 caracteres" required></label>
-      <label class="lb">Confirmar contraseña<input type="password" id="um_pass_confirm" autocomplete="new-password" minlength="8" maxlength="128" placeholder="Repite la contraseña" required></label></div>
-      <div class="row wrap" style="margin-top:14px;justify-content:space-between"><span class="muted sm">La contraseña debe tener al menos 8 caracteres. Completa un cliente autorizado; si no aparece en la lista, agrégalo manualmente.</span><button class="btn pri" data-act="userCreate">${ic('plus', 14)} Crear usuario</button></div></div>` : '') : `<div class="notice-manual-ai" style="margin-top:12px"><b>No se pueden crear cuentas todavía.</b> El Worker respondió sin el binding KV <code>STATE</code>. En Cloudflare, abre Settings → Bindings → Add → KV namespace, asigna el nombre <code>STATE</code> y selecciona el namespace de PM Hub. Después pulsa «Actualizar usuarios».</div>`;
-  return `<div class="card team-card" style="margin-bottom:16px"><div class="section-head"><div><h3>Equipo y accesos</h3><p>Solo aparecen las cuentas PM Hub creadas por ti o configuradas como accesos del Worker. Los integrantes de Slack no se agregan como usuarios: Slack se consulta internamente para comprobar su pertenencia a canales.</p></div><div class="row wrap"><span class="pill p-inference">${list.length} usuario(s)</span>${kvOk?`<button class="btn sm pri" data-act="userCreateToggle">${ic('plus',13)} ${UI.um.createOpen?'Cerrar formulario':'Crear acceso para un integrante'}</button>`:''}<button class="btn sm" data-act="usersReload">${ic('refresh',13)} Actualizar usuarios</button></div></div>
+      <div class="notice-manual-ai" style="margin-top:12px">La contraseña se genera automáticamente al crear la cuenta. Se mostrará aquí para que puedas copiarla y entregarla; los usuarios no podrán cambiarla.</div>
+      <div class="row wrap" style="margin-top:14px;justify-content:space-between"><span class="muted sm">Crea únicamente cuentas PM Hub. Los miembros y los IDs de Slack se reconocen por la API y no aparecen como usuarios.</span><button class="btn pri" data-act="userCreate">${ic('plus', 14)} Crear usuario y generar clave</button></div></div>` : '') : `<div class="notice-manual-ai" style="margin-top:12px"><b>No se pueden crear cuentas todavía.</b> El Worker respondió sin el binding KV <code>STATE</code>. En Cloudflare, abre Settings → Bindings → Add → KV namespace, asigna el nombre <code>STATE</code> y selecciona el namespace de PM Hub. Después pulsa «Actualizar usuarios».</div>`;
+  return `<div class="card team-card" style="margin-bottom:16px"><div class="section-head"><div><h3>Equipo y accesos</h3><p>Solo aparecen cuentas con usuario de acceso a PM Hub. Los miembros e IDs de Slack no son cuentas de la plataforma: se reconocen por la API para validar nombres y pertenencia a canales, pero nunca se agregan a esta lista.</p></div><div class="row wrap"><span class="pill p-inference">${list.length} usuario(s)</span>${kvOk?`<button class="btn sm pri" data-act="userCreateToggle">${ic('plus',13)} ${UI.um.createOpen?'Cerrar formulario':'Crear usuario PM Hub'}</button>`:''}<button class="btn sm" data-act="usersReload">${ic('refresh',13)} Actualizar usuarios</button></div></div>
     <div class="muted sm" style="margin:4px 0 10px">Tu perfil: <b>${esc(roleName())}</b>. Los permisos de módulo se combinan con el alcance de clientes. El administrador conserva acceso total.</div>
     ${list.length ? `<div class="table-scroll"><table class="tb"><thead><tr><th>Usuario PM Hub</th><th>Perfil</th><th>Acceso</th><th>IA</th><th>Origen</th><th>Último acceso</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : '<div class="muted">Cargando equipo…</div>'}
     ${UI.um.err ? `<div class="login-err">${esc(UI.um.err)}</div>` : ''}${create}${cred}
@@ -4464,7 +4474,7 @@ async function loadAiModels(quiet) {
     if (selected && available.length && !available.includes(selected)) {
       toast(`El modelo guardado ${selected} no aparece entre los modelos disponibles para esta llave. No lo cambié automáticamente; selecciona uno de la lista.`, 'err');
     } else if (!quiet) toast(`Modelos: ${C.aiModels.gemini.length} Gemini · ${C.aiModels.groq.length} Groq`);
-  } catch (e) { if (!quiet) toast(e.status === 404 ? 'Tu Worker es antiguo: sube el worker.js v5.10.8 para listar modelos.' : e.message, 'err'); }
+  } catch (e) { if (!quiet) toast(e.status === 404 ? 'Tu Worker es antiguo: sube el worker.js v5.10.9 para listar modelos.' : e.message, 'err'); }
 }
 function aiPickerHTML() {
   if (!configured() || !canAI(moduleForRoute()) || (C.health && !C.health.ai)) return '';
@@ -4675,7 +4685,7 @@ const ACT = {
   stAI: () => aiBatch(statusList().list),
   briefAI: () => { const d = curDash(); briefAI(UI.route.v === 'status' ? statusList().list : filterTickets(d ? d.filters : UI.fAll)); },
   briefClose: () => { UI.brief = null; render(); },
-  usersReload: async () => { await loadUsers(true); render(); if (UI.um.kv) toast('Usuarios y nombres de Slack actualizados.'); },
+  usersReload: async () => { await loadUsers(true); render(); if (UI.um.kv) toast('Cuentas PM Hub actualizadas. Slack se reconoce por separado mediante la API.'); },
   clientCustomAdd: d => {
     const target = String(d.target || 'umClient');
     const input = document.getElementById(target + '_custom_client');
@@ -4691,13 +4701,12 @@ const ACT = {
     if (!isAdmin()) return toast('Solo el administrador principal puede crear usuarios.', 'err');
     const d = UI.um.draft; d.user = ($('#um_user') || {}).value || d.user || '';
     const u = norm(d.user).trim().replace(/\s+/g, '.').replace(/[^a-z0-9._-]/g, '');
-    const pass = String($('#um_pass')?.value || ''), confirmPass = String($('#um_pass_confirm')?.value || '');
+    const pass = genPass(20);
     const pf = profDef(d.profile), custom = d.profile === 'custom';
     const clients = d.clients.slice();
     if (u.length < 2) return toast('Escribe un usuario válido (mínimo 2 caracteres)', 'err');
-    if (pass.length < 8) return toast('La contraseña debe tener al menos 8 caracteres.', 'err');
-    if (pass.length > 128) return toast('La contraseña no puede superar 128 caracteres.', 'err');
-    if (pass !== confirmPass) return toast('Las contraseñas no coinciden.', 'err');
+    if (/^[uw][a-z0-9]{7,}$/i.test(u)) return toast('Ese identificador corresponde a Slack. Crea un usuario PM Hub propio, por ejemplo nombre.apellido.', 'err');
+    if (UI.um.users.some(x => String(x.user).toLowerCase() === u.toLowerCase())) return toast('Ya existe una cuenta PM Hub con ese usuario.', 'err');
     if (!clients.length) return toast('Selecciona al menos un cliente. El acceso global está reservado al administrador principal.', 'err');
     const baseRole = custom ? (d.role || 'editor') : pf.role;
     const roleNameValue = custom ? (d.roleName || 'Rol personalizado') : pf.roleName;
@@ -4734,24 +4743,20 @@ const ACT = {
     if (!isAdmin()) return toast('Solo el administrador principal puede asignar contraseñas.', 'err');
     const x = UI.um.users.find(z => z.user === d.u); if (!x) return;
     UI.um.resetTarget = x.user;
-    openModal(`<div class="row sp"><div><h2>Asignar nueva contraseña</h2><p class="muted sm">Cuenta: <b>${esc(x.displayName||prettyUser(x.user))}</b> · Usuario: ${esc(x.user)}</p></div><button class="btn" data-act="closeModal">Cerrar</button></div>
-      <label class="lb">Nueva contraseña<input type="password" id="um_reset_pass" autocomplete="new-password" minlength="8" maxlength="128" placeholder="Mínimo 8 caracteres" required></label>
-      <label class="lb">Confirmar nueva contraseña<input type="password" id="um_reset_confirm" autocomplete="new-password" minlength="8" maxlength="128" placeholder="Repite la contraseña" required></label>
-      <p class="muted sm">Los integrantes no pueden cambiar su contraseña. Solo el administrador principal puede asignar una nueva.</p>
-      <div class="row sp" style="margin-top:14px"><button class="btn" data-act="closeModal">Cancelar</button><button class="btn pri" data-act="userPasswordSave">Guardar contraseña</button></div>`);
+    openModal(`<div class="row sp"><div><h2>Generar nueva contraseña</h2><p class="muted sm">Cuenta: <b>${esc(x.displayName||prettyUser(x.user))}</b> · Usuario: ${esc(x.user)}</p></div><button class="btn" data-act="closeModal">Cerrar</button></div>
+      <div class="notice-manual-ai">Se creará una clave aleatoria segura de 20 caracteres. La contraseña actual dejará de funcionar y la nueva se mostrará solo a ti al terminar.</div>
+      <p class="muted sm">Los integrantes no pueden cambiar su contraseña. Solo el administrador principal puede generar otra.</p>
+      <div class="row sp" style="margin-top:14px"><button class="btn" data-act="closeModal">Cancelar</button><button class="btn pri" data-act="userPasswordSave">Generar y mostrar contraseña</button></div>`);
   },
   userPasswordSave: async () => {
     if (!isAdmin()) return toast('Solo el administrador principal puede asignar contraseñas.', 'err');
-    const user = String(UI.um.resetTarget || ''), pass = String($('#um_reset_pass')?.value || ''), confirmPass = String($('#um_reset_confirm')?.value || '');
+    const user = String(UI.um.resetTarget || ''), pass = genPass(20);
     const x = UI.um.users.find(z => z.user === user);
     if (!x) return toast('No se encontró la cuenta que deseas actualizar.', 'err');
-    if (pass.length < 8) return toast('La contraseña debe tener al menos 8 caracteres.', 'err');
-    if (pass.length > 128) return toast('La contraseña no puede superar 128 caracteres.', 'err');
-    if (pass !== confirmPass) return toast('Las contraseñas no coinciden.', 'err');
     try {
       await api('/users', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user: x.user, password: pass, displayName: x.displayName || '', role: x.role === 'admin' ? 'editor' : x.role, roleName: x.roleName, profile: x.profile, clients: x.clients, ai: false, permissions: { ...(x.permissions || {}), ai: { enabled: false, modules: [] } }, slackUserId: x.slackUserId || '', email: x.email || '' }) });
       auditAdmin('Asignó nueva contraseña a usuario',x.user); save(); UI.um.cred = { user: x.user, pass, role: x.role, roleName: x.roleName, clients: x.clients }; UI.um.resetTarget = '';
-      closeModal(); await loadUsers(); render(); toast('Contraseña actualizada. Solo el administrador puede volver a cambiarla.');
+      closeModal(); await loadUsers(); render(); toast('Contraseña aleatoria generada. Cópiala y entrégala al integrante.');
     } catch (e) { toast(e.message, 'err'); }
   },
   userActivate: async d => {
