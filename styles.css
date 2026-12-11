@@ -1251,3 +1251,42 @@ table.tb tr.click:hover td{background:#f5f8fd}
   .mbox:has(.req-composer-modal){width:96vw;max-height:94vh;padding:14px}
   .req-composer-source,.req-composer-result,.req-composer-template-preview,.req-composer-ai-summary{padding:12px}
 }
+
+
+
+/* PM Hub v5.10.14 · Documento de requerimiento renderizado, no salida raw */
+.req-composer-result{gap:14px}
+.req-document{width:100%;overflow:hidden;border:1px solid #d8e2ef;border-radius:12px;background:#fff;box-shadow:0 8px 24px rgba(31,55,85,.06)}
+.req-document-header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;padding:20px 22px;background:linear-gradient(120deg,#f3f7fd,#fff);border-bottom:1px solid #e3eaf3}
+.req-document-kicker{display:block;margin-bottom:7px;color:#3d6fa8;font-size:10px;font-weight:800;letter-spacing:.12em;text-transform:uppercase}
+.req-document-header h3{margin:0 0 6px;color:#1e3551;font-size:20px;line-height:1.3}
+.req-document-header p{margin:0;color:#69798b;font-size:12px}
+.req-document-status{flex:none;padding:6px 9px;border:1px solid #d5e3f3;border-radius:999px;background:#fff;color:#42658e;font-size:10px;font-weight:700}
+.req-document-body{padding:8px 22px 16px}
+.req-doc-section{padding:15px 0;border-bottom:1px solid #edf1f6}
+.req-doc-section:last-child{border-bottom:0}
+.req-doc-section h4{display:flex;align-items:center;gap:8px;margin:0 0 10px;color:#234e7b;font-size:14px;font-weight:800;line-height:1.4}
+.req-doc-section p{margin:7px 0;color:#35465a;font-size:13px;line-height:1.75;white-space:normal;overflow-wrap:anywhere}
+.req-doc-section ul,.req-doc-section ol{display:grid;gap:7px;margin:8px 0 8px 20px;padding:0;color:#35465a}
+.req-doc-section li{padding-left:3px;font-size:13px;line-height:1.7;overflow-wrap:anywhere}
+.req-doc-section strong{color:#263f5d;font-weight:750}
+.req-doc-section code{padding:2px 5px;border-radius:4px;background:#f0f3f7;color:#334b67;font-size:.92em}
+.req-document-footer{padding:11px 22px;border-top:1px solid #e8edf3;background:#fafbfd;color:#718094;font-size:10.5px;line-height:1.5}
+.req-composer-edit{border:1px solid #dce5ef;border-radius:9px;background:#fbfcfe}
+.req-composer-edit summary{padding:11px 13px;color:#31577f;font-size:12px;font-weight:750;cursor:pointer;list-style-position:inside}
+.req-composer-edit>p{margin:0;padding:0 13px 8px}
+.req-composer-edit textarea{display:block;width:calc(100% - 26px);min-height:280px;margin:0 13px 13px;padding:12px;border:1px solid #d5dfeb;border-radius:8px;background:#fff;color:#334155;font:12.5px/1.65 var(--font);resize:vertical;white-space:pre-wrap;overflow-wrap:anywhere}
+.req-composer-edit textarea:focus{outline:0;border-color:#4b83d4;box-shadow:0 0 0 3px rgba(37,99,235,.11)}
+.req-composer-template-preview>p{margin:0;color:#66778b;font-size:12px;line-height:1.6}
+.req-composer-source .req-field textarea{min-height:205px}
+@media(max-width:720px){
+  .req-document-header{display:block;padding:16px}
+  .req-document-status{display:inline-block;margin-top:10px}
+  .req-document-body{padding:5px 16px 12px}
+  .req-document-footer{padding:10px 16px}
+  .req-doc-section h4{font-size:13px}
+  .req-doc-section p,.req-doc-section li{font-size:12px}
+  .req-composer-steps{grid-template-columns:1fr}
+  .req-template-grid{grid-template-columns:1fr}
+  .req-composer-actions{align-items:stretch}
+}
