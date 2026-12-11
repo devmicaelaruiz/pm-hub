@@ -4,7 +4,7 @@
    Web estática (GitHub Pages) + proxy Cloudflare Worker (Zendesk, Slack, IA)
    ===================================================================== */
 
-const VERSION = 'v5.10.8 · Horas, evaluación IA y acceso Slack';
+const VERSION = 'v5.10.9 · Registro de esfuerzo manual';
 const DEFAULT_WORKER_URL = String((window.PM_HUB_CONFIG && window.PM_HUB_CONFIG.workerUrl) || '').trim().replace(/\/+$/, '');
 
 /* ---------- utilidades ---------- */
@@ -1346,28 +1346,12 @@ const cfgOf = c => {
 };
 const fmtH = n => `${(Math.round((+n || 0) * 100) / 100).toFixed(2).replace(/\.?0+$/, '')}`.replace('.', ',') + ' h';
 function timeEntriesOf(t) { return repOf(t).timeEntries; }
+function timeEntryMonth(x) { return String(x.period || String(x.date || '').slice(0, 7)); }
 function ticketHoursUsed(t, month) {
   const r = t.rep || {};
   const manual = Math.max(0, Number((r.hours || {})[month]) || 0);
-  const logged = (Array.isArray(r.timeEntries) ? r.timeEntries : []).filter(x => String(x.date || '').slice(0, 7) === String(month)).reduce((sum, x) => sum + Math.max(0, Number(x.hours) || 0), 0);
+  const logged = (Array.isArray(r.timeEntries) ? r.timeEntries : []).filter(x => timeEntryMonth(x) === String(month)).reduce((sum, x) => sum + Math.max(0, Number(x.hours) || 0), 0);
   return Math.round((manual + logged) * 100) / 100;
-}
-function timeEntryDuration(startDate, endDate, start, end, breakMinutes = 0) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(startDate || '')) ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(String(endDate || '')) ||
-      !/^\d{2}:\d{2}$/.test(String(start || '')) ||
-      !/^\d{2}:\d{2}$/.test(String(end || '')) || endDate < startDate) return null;
-  const toMinutes = (date, time) => {
-    const [y,m,d] = date.split('-').map(Number);
-    const [hh,mm] = time.split(':').map(Number);
-    if (hh > 23 || mm > 59) return NaN;
-    return Math.floor(Date.UTC(y, m - 1, d) / 60000) + hh * 60 + mm;
-  };
-  const a = toMinutes(startDate, start), b = toMinutes(endDate, end);
-  const minutes = b - a - Math.max(0, Math.min(720, Number(breakMinutes) || 0));
-  return Number.isFinite(minutes) && minutes > 0
-    ? { minutes, hours: Math.round(minutes / 60 * 100) / 100 }
-    : null;
 }
 function hourRecords() {
   const records = new Map();
@@ -2782,22 +2766,19 @@ function timeEntryModal(id) {
   const month = UI.st.month || isoDay(new Date()).slice(0, 7);
   const today = isoDay(new Date());
   const defaultDate = today.slice(0, 7) === month ? today : `${month}-01`;
-  const entries = timeEntriesOf(t).filter(x => String(x.date || '').slice(0, 7) === month).slice().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  const entries = timeEntriesOf(t).filter(x => timeEntryMonth(x) === month).slice().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   const total = ticketHoursUsed(t, month);
   openModal(`<div class="hour-entry-modal">
     <div class="row sp"><div><h2>Registrar horas · ${esc(t.client || 'Sin cliente')}</h2><p class="muted sm">${esc(t.subject || ('Ticket #' + t.id))} · Periodo ${esc(month)}</p></div><button class="ibtn" data-act="closeModal" aria-label="Cerrar">${ic('x',18)}</button></div>
     <div class="hour-entry-total"><span>Consumo acumulado de este requerimiento</span><b>${fmtH(total)}</b></div>
     <div class="create-user-grid">
-      <label class="lb">Fecha de inicio<input type="date" id="te_date" value="${esc(defaultDate)}" max="${esc(today)}"></label>
-      <label class="lb">Fecha fin<input type="date" id="te_date_end" value="${esc(defaultDate)}" min="${esc(defaultDate)}" max="${esc(today)}"></label>
-      <label class="lb">Hora de inicio<input type="time" id="te_start" value="09:00"></label>
-      <label class="lb">Hora de fin<input type="time" id="te_end" value="10:00"></label>
-      <label class="lb">Pausa no facturable (minutos)<input type="number" id="te_break" min="0" max="720" step="1" value="0"></label>
+      <label class="lb">Fecha de inicio<input type="date" id="te_date" value="${esc(defaultDate)}" max="${esc(today)}" required></label>
+      <label class="lb">Fecha fin<input type="date" id="te_date_end" value="${esc(defaultDate)}" min="${esc(defaultDate)}" max="${esc(today)}" required></label>
+      <label class="lb" style="grid-column:1/-1">Horas de esfuerzo realizadas *<input type="number" id="te_hours" min="0.01" max="1000" step="0.25" inputmode="decimal" placeholder="Ej. 2.5" required><small class="muted">Escribe las horas reales que trabajaste. Las fechas solo indican el periodo; no calculan ni modifican el esfuerzo.</small></label>
     </div>
-    <div class="hour-entry-total"><span>Duración calculada automáticamente</span><b id="te_duration_preview">1,0 h</b></div>
     <label class="lb">Descripción del trabajo realizado<textarea id="te_description" rows="2" maxlength="500" placeholder="Ej. Reunión de coordinación, configuración, pruebas…"></textarea></label>
     <div class="row sp" style="margin-top:12px"><span class="muted sm">El registro quedará firmado con tu usuario.</span><button class="btn pri" data-act="timeEntrySave" data-id="${esc(id)}">${ic('check',14)} Registrar horas</button></div>
-    <div class="hour-entry-history"><h3>Registros del periodo</h3>${entries.length ? entries.map(x => `<div class="hour-entry-row"><div><b>${esc(fmtDue(x.date))}${x.dateEnd && x.dateEnd !== x.date ? ' → ' + esc(fmtDue(x.dateEnd)) : ''} · ${esc(x.startTime || '')}${x.endTime ? '–' + esc(x.endTime) : ''} · ${fmtH(x.hours)}</b><div class="muted sm">${x.breakMinutes ? `Pausa ${esc(x.breakMinutes)} min · ` : ''}${esc(x.description || 'Sin descripción')} · ${esc(prettyUser(x.by || ''))}</div></div>${(isAdmin() || norm(x.by) === norm(meName())) ? `<button class="ibtn" data-act="timeEntryDelete" data-id="${esc(id)}" data-entry="${esc(x.id)}" title="Eliminar registro">${ic('trash',14)}</button>` : ''}</div>`).join('') : '<div class="empty">No hay registros de horas para este periodo.</div>'}</div>
+    <div class="hour-entry-history"><h3>Registros del periodo</h3>${entries.length ? entries.map(x => `<div class="hour-entry-row"><div><b>${esc(fmtDue(x.date))}${x.dateEnd && x.dateEnd !== x.date ? ' → ' + esc(fmtDue(x.dateEnd)) : ''} · ${fmtH(x.hours)}</b><div class="muted sm">${esc(x.description || 'Sin descripción')} · ${esc(prettyUser(x.by || ''))}</div></div>${(isAdmin() || norm(x.by) === norm(meName())) ? `<button class="ibtn" data-act="timeEntryDelete" data-id="${esc(id)}" data-entry="${esc(x.id)}" title="Eliminar registro">${ic('trash',14)}</button>` : ''}</div>`).join('') : '<div class="empty">No hay registros de horas para este periodo.</div>'}</div>
     <p class="muted xs">Los registros se suman a las horas manuales existentes. No se calcula tiempo automáticamente a partir de mensajes de Slack o Zendesk.</p>
   </div>`);
 }
@@ -2865,7 +2846,7 @@ function statusView() {
       <td style="white-space:nowrap">${edit || canEdit() ? `<span class="st-dot" style="background:${repColor(est)}"></span><select class="noprint" data-ch="repField" data-id="${t.id}" data-k="estado" title="Cambiar el estado de este requerimiento"><option value="">Auto · ${esc(repEstado({ ...t, rep: { ...r, estado: '' } }))}</option>${REP_STATES.map(([n]) => `<option ${r.estado === n ? 'selected' : ''}>${n}</option>`).join('')}</select><span class="onlyprint">${esc(est)}</span>` : `<span class="st-dot" style="background:${repColor(est)}"></span>${esc(est)}`}${!t.manualStatus && allGaps(t).length ? `<div class="noprint"><span class="gap" title="${esc(allGaps(t).join(' · '))}">⚠ ${allGaps(t).length} por completar</span></div>` : ''}</td>
       <td>${edit ? `<input type="text" data-ch="repField" data-id="${t.id}" data-k="resp" value="${esc(r.resp)}" placeholder="${esc(d.resp)}">` : respHTML(t)}</td>
       <td class="num">${edit ? `<input type="number" step="0.5" min="0" data-ch="repField" data-id="${t.id}" data-k="hEst" value="${esc(r.hEst)}" placeholder="${zh === null ? 'Por definir' : zh}">` : (e === '' ? 'Por definir' : fmtH(e))}</td>
-      <td class="num">${edit ? `<input type="number" step="0.25" min="0" data-ch="repHours" data-id="${esc(t.id)}" value="${esc(r.hours[m] ?? '')}" placeholder="0" title="Ajuste manual adicional a los registros de tiempo"><div class="muted xs">Ajuste manual</div><b>${fmtH(ticketHoursUsed(t, m))} total</b>` : `${fmtH(ticketHoursUsed(t, m))}<div class="muted xs">${timeEntriesOf(t).filter(x => String(x.date || '').slice(0,7) === m).length} registro(s) de tiempo</div>`}</td>
+      <td class="num">${edit ? `<input type="number" step="0.25" min="0" data-ch="repHours" data-id="${esc(t.id)}" value="${esc(r.hours[m] ?? '')}" placeholder="0" title="Ajuste manual adicional a los registros de tiempo"><div class="muted xs">Ajuste manual</div><b>${fmtH(ticketHoursUsed(t, m))} total</b>` : `${fmtH(ticketHoursUsed(t, m))}<div class="muted xs">${timeEntriesOf(t).filter(x => timeEntryMonth(x) === m).length} registro(s) de tiempo</div>`}</td>
       <td>${edit ? `<textarea rows="3" data-ch="repField" data-id="${t.id}" data-k="sit" placeholder="${esc(d.sit)}">${esc(r.sit)}</textarea>` : esc(r.sit || d.sit || '—')}</td>
       <td>${edit ? `<textarea rows="3" data-ch="repField" data-id="${t.id}" data-k="next" placeholder="${esc(d.next)}">${esc(r.next)}</textarea>` : esc(r.next || d.next || '—')}</td>
       <td class="noprint">${canEditModule('status') ? `<button class="ibtn" data-act="timeEntryAdd" data-id="${esc(t.id)}" title="Registrar horas de trabajo">${ic('clock',14)}</button><button class="ibtn" data-act="clientUpdateEdit" data-id="${esc(t.id)}" title="Preparar Status visible para el cliente">${ic('eye',14)}</button>` : ''}${t.manualStatus
@@ -4939,18 +4920,20 @@ Object.assign(ACT, {
     const t = statusRecordById(d.id); if (!t) return toast('No se encontró el ticket o requerimiento.', 'err');
     const date = String(($('#te_date') || {}).value || '').trim();
     const dateEnd = String(($('#te_date_end') || {}).value || date).trim();
-    const startTime = String(($('#te_start') || {}).value || '').trim();
-    const endTime = String(($('#te_end') || {}).value || '').trim();
-    const breakMinutes = Math.max(0, Math.min(720, Math.floor(Number(($('#te_break') || {}).value) || 0)));
+    const hoursRaw = String(($('#te_hours') || {}).value || '').trim().replace(',', '.');
+    const hoursValue = Number(hoursRaw);
+    const hours = Math.round(hoursValue * 100) / 100;
     const description = String(($('#te_description') || {}).value || '').trim();
     const today = isoDay(new Date());
+    const period = UI.st.month || today.slice(0, 7);
+    const periodStart = `${period}-01`, periodEnd = `${period}-31`;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{4}-\d{2}-\d{2}$/.test(dateEnd) || date > today || dateEnd > today || dateEnd < date) return toast('Selecciona fechas válidas: la fecha fin no puede ser anterior al inicio ni futura.', 'err');
-    const duration = timeEntryDuration(date, dateEnd, startTime, endTime, breakMinutes);
-    if (!duration) return toast('Revisa las fechas y horas. La fecha y hora fin deben ser posteriores al inicio y la pausa no puede consumir toda la duración.', 'err');
+    if (date > periodEnd || dateEnd < periodStart) return toast('El rango de fechas debe incluir al menos un día del periodo seleccionado.', 'err');
+    if (!Number.isFinite(hoursValue) || hours <= 0 || hours > 1000) return toast('Indica las horas de esfuerzo reales (más de 0 y hasta 1.000 horas).', 'err');
     if (!description) return toast('Describe brevemente el trabajo realizado.', 'err');
-    const r = repOf(t); r.timeEntries.push({ id: uid(), date, dateEnd, startTime, endTime, breakMinutes, hours: duration.hours, description: description.slice(0, 500), by: meName(), createdAt: Date.now() });
-    auditTicket(t, 'Registró horas trabajadas', `${date}${dateEnd !== date ? ' a ' + dateEnd : ''} · ${startTime}-${endTime} · pausa ${breakMinutes} min · ${fmtH(duration.hours)} · ${description.slice(0, 180)}`);
-    save(900, 'status'); closeModal(); checkHourPackAlerts(); render(); toast(`Se registraron ${fmtH(duration.hours)} para ${t.client || 'el cliente'}.`);
+    const r = repOf(t); r.timeEntries.push({ id: uid(), period, date, dateEnd, hours, description: description.slice(0, 500), by: meName(), createdAt: Date.now() });
+    auditTicket(t, 'Registró horas de esfuerzo', `${date}${dateEnd !== date ? ' a ' + dateEnd : ''} · periodo ${period} · esfuerzo ${fmtH(hours)} · ${description.slice(0, 180)}`);
+    save(900, 'status'); closeModal(); checkHourPackAlerts(); render(); toast(`Se registraron ${fmtH(hours)} de esfuerzo para ${t.client || 'el cliente'}.`);
   },
   timeEntryDelete: d => {
     const t = statusRecordById(d.id); if (!t) return;
@@ -5572,15 +5555,10 @@ document.addEventListener('click', e => {
   const fn = ACT[el.dataset.act]; if (fn) fn(el.dataset, el, e);
 });
 document.addEventListener('input', e => {
-  if (e.target && ['te_date','te_date_end','te_start','te_end','te_break'].includes(e.target.id)) {
+  if (e.target && ['te_date','te_date_end'].includes(e.target.id)) {
     const startDate = $('#te_date')?.value || '';
     const endDate = $('#te_date_end');
-    if (endDate && e.target.id === 'te_date') { endDate.min = startDate; if (endDate.value < startDate) endDate.value = startDate; }
-    const preview = $('#te_duration_preview');
-    if (preview) {
-      const d = timeEntryDuration(startDate, endDate?.value || startDate, $('#te_start')?.value, $('#te_end')?.value, $('#te_break')?.value);
-      preview.textContent = d ? fmtH(d.hours) : 'Revisa fechas y horario';
-    }
+    if (endDate) { endDate.min = startDate; if (endDate.value < startDate) endDate.value = startDate; }
   }
   const intakeSearch = e.target.closest('[data-ch="intakeSearch"]');
   if (intakeSearch) {
