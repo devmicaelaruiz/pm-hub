@@ -1154,3 +1154,100 @@ table.tb tr.click:hover td{background:#f5f8fd}
   .my-ticket-unified-table { min-width: 900px; }
   .slack-preview-approved { margin: 12px 0; padding: 16px; }
 }
+
+/* PM Hub v5.10.12 · pegado de requerimiento y plantilla asistida */
+.req-intake-panel{
+  border:1px solid #d9e5f3;
+  border-radius:13px;
+  background:linear-gradient(180deg,#f8fbff 0%,#fff 100%);
+  padding:18px;
+  display:grid;
+  gap:13px;
+  box-shadow:0 4px 14px rgba(31,67,115,.045);
+}
+.req-intake-top{display:flex;align-items:flex-start;justify-content:space-between;gap:14px}
+.req-intake-top h3{font-size:15px;color:#1c3556;margin:3px 0 4px}
+.req-intake-top p{font-size:12px;color:#718096;margin:0;line-height:1.5}
+.req-intake-kicker{font-size:9.5px;font-weight:800;letter-spacing:1px;color:#3971b8}
+.req-original-field{width:100%;margin:0!important}
+.req-intake-panel .req-original-field textarea{
+  min-height:210px;
+  resize:vertical;
+  line-height:1.6;
+  font-size:13px;
+  background:#fff;
+  border-color:#cbd9ea;
+  white-space:pre-wrap;
+}
+.req-intake-panel .req-original-field textarea:focus{border-color:#4b83d4;box-shadow:0 0 0 3px rgba(37,99,235,.12)}
+.req-intake-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-top:2px}
+.req-intake-footer>span{flex:1 1 300px;line-height:1.5}
+.req-generated{border:1px solid #dce7f4;border-radius:10px;background:#fff;overflow:hidden}
+.req-generated-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 13px;background:#f2f7fd;border-bottom:1px solid #e4edf7}
+.req-generated-head>div{display:flex;flex-direction:column;gap:2px;min-width:0}
+.req-generated-head b{font-size:12.5px;color:#244c78}
+.req-generated textarea{display:block;width:100%;min-height:280px;margin:0;border:0;border-radius:0;padding:15px;resize:vertical;white-space:pre-wrap;overflow-wrap:anywhere;font:12.5px/1.65 var(--font);color:#30445e;background:#fff;box-shadow:none}
+@media(max-width:760px){
+  .req-intake-panel{padding:13px}
+  .req-intake-top{flex-direction:column}
+  .req-intake-footer{align-items:stretch}
+  .req-intake-footer .btn{width:100%;justify-content:center}
+  .req-generated-head{align-items:flex-start;flex-direction:column}
+  .req-generated-head .btn{width:100%;justify-content:center}
+}
+
+
+
+/* PM Hub v5.10.13 · composer visible desde Evaluación de requerimientos */
+.req-intake-callout{display:flex;align-items:center;gap:13px;margin:13px 0;padding:14px 16px;border:1px solid #cbdcf3;border-radius:12px;background:linear-gradient(110deg,#f0f6ff 0%,#fbfdff 72%);}
+.req-intake-callout-icon{width:40px;height:40px;flex:none;display:grid;place-items:center;border-radius:11px;background:#e1edff;color:#2459a8;}
+.req-intake-callout>div:nth-child(2){min-width:0;flex:1}
+.req-intake-callout b{display:block;color:#244a75;font-size:13px;margin-bottom:3px}
+.req-intake-callout p{margin:0;color:#5f7188;font-size:11.5px;line-height:1.5}
+.req-intake-callout-tag{font-size:10px;font-weight:700;color:#32639b;background:#e5effd;border-radius:999px;padding:6px 9px;white-space:nowrap}
+.req-complete-btn{font-weight:700!important}
+.req-composer-modal{display:grid;gap:14px;min-width:0}
+.mbox:has(.req-composer-modal){width:min(980px,94vw);max-height:92vh;padding:22px;overflow:auto}
+.req-composer-header{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;padding-bottom:12px;border-bottom:1px solid #e7edf5}
+.req-composer-header h2{font-size:21px;color:#1e3553;margin:4px 0}
+.req-composer-header p{margin:0;color:#6b7b8e;font-size:12px;line-height:1.5}
+.req-composer-steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.req-composer-steps span{display:flex;align-items:center;gap:8px;padding:9px 10px;border:1px solid #e2eaf5;border-radius:9px;background:#f8faff;color:#52677f;font-size:11px;font-weight:650}
+.req-composer-steps b{display:grid;place-items:center;width:22px;height:22px;border-radius:50%;background:#e3edff;color:#285ba5;font-size:11px}
+.req-composer-source,.req-composer-result,.req-composer-template-preview,.req-composer-ai-summary{display:grid;gap:12px;padding:15px;border:1px solid #dce6f2;border-radius:12px;background:#fff;min-width:0}
+.req-composer-source{background:linear-gradient(180deg,#f8fbff,#fff)}
+.req-composer-section-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.req-composer-section-head h3{margin:0 0 4px;color:#244c78;font-size:14px}
+.req-composer-section-head p{margin:0;color:#718096;font-size:11.5px;line-height:1.5}
+.req-composer-modal .req-field{margin:0;min-width:0}
+.req-composer-modal .req-field textarea{width:100%;min-height:210px;resize:vertical;padding:13px;border:1px solid #cbd9ea;border-radius:9px;background:#fff;color:#2f4055;font:13px/1.65 var(--font);white-space:pre-wrap;overflow-wrap:anywhere}
+.req-composer-modal .req-field textarea:focus,.req-composer-result textarea:focus{outline:0;border-color:#4b83d4;box-shadow:0 0 0 3px rgba(37,99,235,.12)}
+.req-composer-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.req-composer-actions>span{flex:1 1 260px;line-height:1.5}
+.req-composer-result textarea{display:block;width:100%;min-height:360px;resize:vertical;padding:15px;border:1px solid #dce5f0;border-radius:9px;background:#fbfdff;color:#2d4058;font:13px/1.7 var(--font);white-space:pre-wrap;overflow-wrap:anywhere}
+.req-composer-template-preview{background:#f9fbfe}
+.req-composer-template-preview h3{margin:0;color:#244c78;font-size:14px}
+.req-template-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.req-template-grid>div{display:grid;gap:4px;padding:10px;border:1px solid #e3eaf3;border-radius:8px;background:#fff}
+.req-template-grid b{font-size:11.5px;color:#315c87}
+.req-template-grid span{font-size:11px;color:#6b7b8e;line-height:1.45}
+.req-composer-route{display:grid;gap:4px;padding:10px 12px;border-left:3px solid #3b73c5;border-radius:0 8px 8px 0;background:#f2f7ff}
+.req-composer-route b{font-size:12px;color:#245486}
+.req-composer-route span,.req-composer-route small{font-size:11px;color:#62748b;line-height:1.5}
+.req-composer-missing{padding:10px 12px;border:1px solid #f0d8a8;border-radius:8px;background:#fff9ed;color:#78500f;font-size:11.5px}
+.req-composer-missing ul{margin:6px 0 0;padding-left:20px;line-height:1.55}
+.req-composer-bottom{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-top:4px}
+.req-composer-bottom>span{max-width:700px;line-height:1.5}
+@media(max-width:760px){
+  .req-intake-callout{align-items:flex-start;flex-wrap:wrap;padding:12px}
+  .req-intake-callout-tag{margin-left:53px}
+  .req-composer-header{flex-direction:column}
+  .req-composer-header>.btn{align-self:flex-end}
+  .req-composer-steps{grid-template-columns:1fr}
+  .req-composer-section-head{flex-direction:column}
+  .req-composer-actions,.req-composer-bottom{align-items:stretch;flex-direction:column}
+  .req-composer-actions .btn,.req-composer-bottom .btn{width:100%;justify-content:center}
+  .req-template-grid{grid-template-columns:1fr}
+  .mbox:has(.req-composer-modal){width:96vw;max-height:94vh;padding:14px}
+  .req-composer-source,.req-composer-result,.req-composer-template-preview,.req-composer-ai-summary{padding:12px}
+}
