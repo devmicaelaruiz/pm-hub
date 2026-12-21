@@ -1343,3 +1343,43 @@ button.in-count{cursor:pointer}button.in-count:hover{border-color:var(--accent)}
 @media(max-width:860px){.in-split{grid-template-columns:1fr}.kf-filters select,.kf-filters input{max-width:100%}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 .kpi-detail-summary{display:flex;gap:10px;align-items:baseline;margin:12px 0}.kpi-detail-summary b{font-size:24px}
+/* ===== 6.1 · interfaz simplificada ===== */
+.pass-box{position:relative}.pass-box input{padding-right:88px!important}
+.pass-box button{position:absolute;right:6px;top:50%;transform:translateY(-50%);border:0;background:none;color:var(--accent);font-size:13px;font-weight:600;cursor:pointer;padding:6px 8px}
+.rail .nav-more .ic{transform:rotate(-90deg);transition:transform .15s}.rail .nav-more[aria-expanded=true] .ic{transform:none}
+.rail button.nav-more{margin-top:10px;color:#9fb0c9}
+.rail .nav-group{letter-spacing:0;font-size:11px;font-weight:600;text-transform:none}
+.home .lead{font-size:15px}
+.home-ns{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin:18px 0}
+.home-n{display:grid;gap:2px;text-align:left;font:inherit;cursor:pointer;color:var(--ink)}
+.home-n b{font-size:28px;line-height:1.15;font-variant-numeric:tabular-nums}.home-n span{font-weight:600}.home-n small{color:var(--muted);font-size:12.5px}
+.home-n.hot b{color:var(--red)}.home-n:hover{border-color:var(--accent)}
+.home-2{display:grid;grid-template-columns:minmax(0,1.9fr) minmax(250px,1fr);gap:14px;align-items:start}
+.home-2 h3{margin-bottom:10px}
+.home-list{list-style:none;margin:0 0 10px;padding:0}
+.home-list li+li{border-top:1px solid var(--line)}
+.home-list button{width:100%;display:grid;grid-template-columns:128px minmax(0,1fr) auto;gap:12px;align-items:center;text-align:left;border:0;background:none;font:inherit;color:inherit;padding:11px 6px;cursor:pointer}
+.home-list button:hover{background:var(--accent-soft)}
+.home-list .pill{justify-self:start}.home-list .ic{transform:rotate(-90deg);color:var(--muted)}
+.ht b,.ht small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ht small{color:var(--muted);font-size:12.5px;margin-top:1px}
+.home-q{display:grid;gap:6px}
+.home-q button{display:flex;gap:12px;align-items:center;text-align:left;border:1px solid var(--line);border-radius:10px;background:#fff;font:inherit;color:inherit;padding:10px 12px;cursor:pointer}
+.home-q button:hover{border-color:var(--accent);background:var(--accent-soft)}
+.home-q .ic{color:var(--accent)}.home-q b,.home-q small{display:block}.home-q small{color:var(--muted);font-size:12.5px}
+.fbar .f-q{flex:1 1 260px;max-width:380px}
+.f-extra{margin-top:8px;padding-top:8px;border-top:1px dashed var(--line)}
+.f-level{margin-bottom:10px}.f-sep{margin-left:10px}
+.tk-head{flex-wrap:wrap}.tk-head>div:first-child{flex:1 1 280px;min-width:0}
+.tk-tabs{overflow-x:auto}.tk-tabs button{white-space:nowrap;flex:none}
+.tk-center{min-width:0}
+.kf-ex{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:12px}
+.mail-ok{background:var(--green-bg);color:var(--green);border-radius:8px;padding:10px 12px;margin:12px 0;font-weight:600}
+.mail-steps{background:var(--accent-soft);border-radius:10px;padding:12px 14px;margin:12px 0;font-size:13.5px}
+.mail-steps ol{margin:8px 0 0;padding-left:20px;display:grid;gap:8px}.mail-steps .done{color:var(--green)}
+.mail-val{display:flex;gap:8px;align-items:center;margin-top:5px}.mail-val code{background:#fff;border:1px solid var(--line);border-radius:6px;padding:5px 8px;overflow-wrap:anywhere;flex:1}
+@media(max-width:860px){.home-2{grid-template-columns:1fr}.home-list button{grid-template-columns:minmax(0,1fr) auto}.home-list .pill{grid-column:1/-1}}
+.step-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-top:10px;align-items:end;border:1px solid var(--line);border-radius:10px;background:#fff;padding:14px}
+.step-form label{font-size:12px;color:var(--muted);display:grid;gap:3px;min-width:0}.step-form label>*{color:var(--ink);min-width:0}.step-form .wide{grid-column:1/-1}
+.addrow2{grid-template-columns:minmax(140px,1fr) 140px 110px auto}
+.content .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr))}.content .kpis .kpi{min-width:0;width:auto}
+@media(max-width:720px){.home-ns{grid-template-columns:1fr 1fr;gap:8px}.home-n{padding:12px}}
