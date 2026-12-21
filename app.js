@@ -4,7 +4,7 @@
    Web estática (GitHub Pages) + proxy Cloudflare Worker (Zendesk, Slack, IA)
    ===================================================================== */
 
-const VERSION = 'v5.10.14 · Documento de requerimiento estructurado';
+const VERSION = 'v6.0.0';
 const DEFAULT_WORKER_URL = String((window.PM_HUB_CONFIG && window.PM_HUB_CONFIG.workerUrl) || '').trim().replace(/\/+$/, '');
 
 /* ---------- utilidades ---------- */
@@ -41,6 +41,9 @@ const initials = n => String(n || '?').split(/\s+/).slice(0, 2).map(x => x[0]).j
 
 /* ---------- iconos ---------- */
 const ICONS = {
+  shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/>',
+  'shield-check': '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M9 12l2 2 4-4"/>',
+  image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>',
   chart: '<line x1="4" y1="20" x2="20" y2="20"/><rect x="5" y="11" width="4" height="7"/><rect x="10" y="6" width="4" height="12"/><rect x="15" y="13" width="4" height="5"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>',
   eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
@@ -122,14 +125,14 @@ function defaults() {
       workerUrl: '', pollSec: 60, slackPollSec: 120,
       keywords: 'evolutivo, deuda técnica, proyecto', internalDomains: 'inferencelabs9.com',
       myName: '', dailyTime: '17:30', staleDays: 2, leadMin: 60, replyHours: 4,
-      notif: true, includeSolved: false, syncKV: true, autoAI: false, autoClose: true, purgeClosed: true, autoCloseSummary: true, autoCloseMin: 10, aiPerHour: 8, aiProvider: 'auto', geminiModel: '', groqModel: '', autoDates: true, dateOwner: 'Giancarlo Guzmán', pmPlaybook: '',
+      notif: true, includeSolved: false, syncKV: true, autoAI: false, autoClose: true, purgeClosed: true, autoCloseSummary: true, autoCloseMin: 10, aiPerHour: 40, aiProvider: 'auto', geminiModel: '', groqModel: '', autoDates: true, dateOwner: 'Giancarlo Guzmán', pmPlaybook: '',
       areas: 'Tecnología, Operaciones, QA, Proyectos, Comercial, Cliente', provider: 'Inference Labs9',
     },
     customTicketStatuses: [],
     slackNoTicket: [], slackSpaces: {},
     globalPlan: [],
     kpiCatalog: defaultKpiCatalog(),
-    kpiMeasurements: [], kpiSnapshots: [],
+    kpiMeasurements: [], kpiSnapshots: [], kpiItems: [],
     folders: [{ id: 'f1', name: 'Mis dashboards', open: true, dashboards: [{ id: 'd1', name: 'Pendientes de respuesta', filters: { types: [], q: '', status: '', client: '', owner: '', slack: '', attention: true } }] }],
     tickets: {}, statusManual: [], clientStatuses: [], archive: [], clientCfg: {}, viewAll: null, gone: {}, log: [], notifications: [], notified: {}, templates: defaultTemplates(), planTemplate: defaultPlanTemplate(), clientUpdates: [], adminAudit: [], lastDaily: '', lastSync: 0,
   };
@@ -152,7 +155,9 @@ S.planTemplate = S.planTemplate === undefined ? defaultPlanTemplate() : (S.planT
 if ((S.settings.settingsVer || 0) < 2) { S.settings.autoAI = false; S.settings.autoClose = true; S.settings.autoCloseMin = 10; S.settings.settingsVer = 2; }
 if ((S.settings.settingsVer || 0) < 3) { S.settings.purgeClosed = true; S.settings.settingsVer = 3; }
 // v4: toda operación de IA es explícita y manual. Nunca analizar en segundo plano.
-S.settings.autoAI = false; S.settings.settingsVer = 4;
+if ((S.settings.settingsVer || 0) < 5) S.settings.aiPerHour = 40;
+S.settings.autoAI = false; S.settings.settingsVer = 5;
+S.kpiItems = Array.isArray(S.kpiItems) ? S.kpiItems : [];
 let C = { forms: [], fields: [], users: {}, comments: {}, slack: {}, slackMembers: {}, slackUsers: {}, slackDirectory: [], slackDirectoryErr: '', channels: [], workspaceUrl: '', base: '', health: null, allowedTicketIds: null, zendeskTicketIds: null, allowedSlackChannelIds: null, audioMeta: {}, ...loadJSON(LC, {}) };
 // La identidad del propietario siempre se confirma contra /me en el Worker; no se confía en owner guardado en localStorage.
 C.zendeskTicketIds = Array.isArray(C.zendeskTicketIds) ? C.zendeskTicketIds.map(String) : null;
@@ -174,8 +179,13 @@ function auditAdmin(action, detail = '') {
 }
 let saveT = null;
 function persistLocal() {
+  if (UI.noPersist) return;
   try { localStorage.setItem(LS, JSON.stringify(S)); }
-  catch (e) { console.warn('No se pudo guardar el estado local de PM Hub:', e); }
+  catch (e) {
+    // Sin espacio: una copia local a medias se confundiría con borrados. Se descarta y se recarga desde el servidor.
+    localStorage.removeItem(LS); localStorage.removeItem(BASE_K);
+    try { localStorage.setItem(LS, JSON.stringify({ settings: S.settings })); } catch (err) { console.warn('No se pudo guardar el estado local de PM Hub:', err); }
+  }
   try { localStorage.setItem(LC, JSON.stringify(C)); }
   catch (e) {
     for (const k in C.comments) C.comments[k] = (C.comments[k] || []).slice(-12);
@@ -194,7 +204,16 @@ function activeTicketWriteModule() {
   const tab = UI.tab[t.id] || 'seg';
   return ({ gantt: 'gantt', meet: 'meetings', slack: 'slack', access: 'slack', tpl: 'templates' })[tab] || 'ticket';
 }
-function save(syncDelay = 12000, moduleOverride = '') {
+const PEND_K = 'pm_pending_v1';
+function setPending(on) { try { on ? localStorage.setItem(PEND_K, '1') : localStorage.removeItem(PEND_K); } catch { } }
+const isPending = () => localStorage.getItem(PEND_K) === '1';
+/* Deja los datos compartidos en blanco; los ajustes del navegador se conservan. */
+function blankShared() {
+  const d = defaults(); S.tickets = {}; S.notifications = []; S.notified = {}; S.gone = {}; S.log = [];
+  SH_TOP.forEach(k => { S[k] = d[k]; });
+  SH.base = null; SH.rev = 0; try { localStorage.removeItem(BASE_K); } catch { } setPending(false);
+}
+function save(syncDelay = 1500, moduleOverride = '') {
   const syncModule = moduleOverride || activeTicketWriteModule();
   const writeModule = syncModule === 'clientStatus' && canEditModule('status') ? 'status' : syncModule;
   clearTimeout(saveT);
@@ -202,8 +221,9 @@ function save(syncDelay = 12000, moduleOverride = '') {
     persistLocal();
     try {
       if (canSyncShared() && canEditModule(writeModule)) {
+        if (!same(extractShared(), SH.base ? SH.base.data : pristine())) setPending(true);
         if (SH.quiet) SH.dirty = true;
-        else kvSoon(writeModule, syncDelay);
+        else kvSoon(writeModule, Math.min(syncDelay, 1500));
       }
     } catch (e) { console.warn('No se pudo programar la sincronización:', e); }
   }, 180);
@@ -230,7 +250,8 @@ async function login(url, user, password, remember) {
     C.forms = []; C.fields = []; C.users = {}; C.base = ''; C.health = null; C.comments = {}; C.slack = {}; C.slackMembers = {}; C.slackUsers = {}; C.slackDirectory = []; C.slackDirectoryErr = ''; C.allowedTicketIds = null; C.zendeskTicketIds = null; C.allowedSlackChannelIds = null; C.channels = []; UI.slackView.selected = ''; UI.slackView.detail = null; UI.slackView.loading = false; UI.slackView.tab = 'channels'; C.workspaceUrl = ''; C.teamId = ''; C.me = null; UI.tabs = []; UI.tab = {}; UI.ticketAcl = {}; UI.dailyText = ''; UI.extra = {}; UI.techRes = {};
   }
   // Cada inicio de sesión reconstruye la base compartida desde KV; evita mezclar cachés de cuentas distintas.
-  SH.base = null; SH.rev = 0;
+  SH.base = null; SH.rev = 0; setPending(false); S.kpiItems = [];
+  if (j.owner === true && previous?.user !== j.user) blankShared();
   try { localStorage.removeItem(BASE_K); } catch {}
   localStorage.setItem(SESS, JSON.stringify({ token: j.token, exp: j.exp, user: j.user, role: j.role || 'editor', roleName: j.roleName || '', profile: j.profile || '', permissions: j.permissions || null, clients: j.clients || '*', ai: j.ai !== false, owner: j.owner === true }));
   S.settings.workerUrl = DEFAULT_WORKER_URL || url; persistLocal();
@@ -241,7 +262,13 @@ function logout(msg) {
   try { Object.values(TM).forEach(clearInterval); } catch { }
   C.comments = {}; C.slack = {}; C.slackMembers = {}; C.slackUsers = {}; C.slackDirectory = []; C.slackDirectoryErr = ''; C.allowedTicketIds = null; C.zendeskTicketIds = null; C.allowedSlackChannelIds = null; C.channels = []; UI.slackView.selected = ''; UI.slackView.detail = null; UI.slackView.loading = false; UI.slackView.tab = 'channels'; C.health = null;
   S.clientStatuses = []; UI.loginMsg = msg || ''; UI.bell = false; UI.route = { v: 'dash', id: 'all' };
-  $('#modal').innerHTML = ''; save(); render();
+  $('#modal').innerHTML = ''; persistLocal(); render();
+}
+/* Cierre voluntario: guarda lo pendiente y borra los datos de este navegador. */
+async function logoutClean() {
+  if (isPending()) { await syncShared(); if (isPending() && !confirm('No se pudo guardar tu último cambio en el servidor. ¿Salir y perderlo?')) return; }
+  blankShared(); C.users = {}; C.forms = []; C.fields = []; UI.tabs = []; UI.dailyText = ''; UI.extra = {}; UI.audit = null; UI.kf.res = {}; UI.kf.key = ''; UI.kf.dims = null; UI.kf.hist = null; UI.inbox.list = null; UI.inbox.cur = null; UI.inbox.id = 0; UI.inbox.draft = {}; UI.um.users = []; UI.um.cred = null;
+  logout('Sesión cerrada.');
 }
 
 /* ---------- API (Worker) ---------- */
@@ -254,36 +281,39 @@ async function api(path, opts = {}) {
   let j; try { j = JSON.parse(txt); } catch { j = { raw: txt }; }
   if (!r.ok) {
     if (r.status === 401) logout('Tu sesión venció. Inicia sesión de nuevo.');
+    if (r.status === 403 && j.elevate) { C.me && (C.me.mode = 'pm'); elevateModal(); }
+    if (r.status === 403 && j.mustChange && C.me && !C.me.mustChange) { C.me.mustChange = true; render(); }
     const e = new Error(j.error || j.msg || txt.slice(0, 200) || ('HTTP ' + r.status)); e.status = r.status; e.retry = j.retry_after; e.body = j; throw e;
   }
   return j;
 }
 const AI_GUARD_KEY = 'pm_hub_ai_window_v1';
 function aiQuotaRemaining() {
-  const now = Date.now(), max = Math.max(1, Math.min(20, Number(S.settings.aiPerHour) || 8));
+  const now = Date.now(), max = Math.max(1, Math.min(200, Number(S.settings.aiPerHour) || 40));
   const used = loadJSON(AI_GUARD_KEY, []).filter(x => Number(x) > now - 3600000);
   return Math.max(0, max - used.length);
 }
 function reserveAIQuota() {
-  const now = Date.now(), max = Math.max(1, Math.min(20, Number(S.settings.aiPerHour) || 8));
+  const now = Date.now(), max = Math.max(1, Math.min(200, Number(S.settings.aiPerHour) || 40));
   let used = loadJSON(AI_GUARD_KEY, []).filter(x => Number(x) > now - 3600000);
-  if (used.length >= max) throw new Error(`Límite de seguridad alcanzado: ${max} consultas de IA por hora. Espera a que se libere una consulta.`);
-  used.push(now);
-  try { localStorage.setItem(AI_GUARD_KEY, JSON.stringify(used)); } catch {}
+  if (used.length >= max) throw new Error(`Llegaste a ${max} consultas de IA en una hora. Puedes subir el límite en Ajustes.`);
+  return () => { used.push(now); try { localStorage.setItem(AI_GUARD_KEY, JSON.stringify(used)); } catch {} };
 }
+const AI_SEEN = new Set();
 async function ai(system, user, { json = true, tries = 1, module = moduleForRoute() } = {}) {
   if (!canAI(module)) throw new Error(`La IA es exclusiva del administrador principal.`);
-  reserveAIQuota();
+  const spend = reserveAIQuota(), seenKey = hid(system + user), fresh = AI_SEEN.has(seenKey);   // repetir la misma consulta = pedir otra versión
   for (let i = 0; i < tries; i++) {
     try {
       const st = S.settings, pv = st.aiProvider || 'auto';
       const requestedModel = pv === 'gemini' ? String(st.geminiModel || '').trim() : pv === 'groq' ? String(st.groqModel || '').trim() : '';
-      const body = { system, user, json, module, provider: pv, model: requestedModel };
+      const body = { system, user, json, module, provider: pv, model: requestedModel, fresh };
       const r = await api('/ai', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
       C.aiLast = {
         provider: r.provider, model: r.model, requestedProvider: pv,
-        requestedModel, fallback: r.fallback === true, at: Date.now()
+        requestedModel, fallback: r.fallback === true, cached: r.cached === true, at: Date.now()
       };
+      AI_SEEN.add(seenKey); if (!r.cached) spend();
       { const dk = isoDay(new Date()); C.aiUse = C.aiUse && C.aiUse.day === dk ? C.aiUse : { day: dk, n: 0 }; C.aiUse.n++; }
       return r.text;
     } catch (e) {
@@ -300,7 +330,7 @@ function parseJSON(txt) {
 }
 
 /* ---------- sincronización opcional con KV ---------- */
-const KV_KEYS = ['folders','tickets','statusManual','clientStatuses','clientUpdates','archive','templates','notified','lastDaily','clientCfg','viewAll','gone','log','notifications','adminAudit','customTicketStatuses','slackNoTicket','slackSpaces','globalPlan','kpiCatalog','kpiMeasurements','kpiSnapshots','planTemplate','lastSync'];
+const KV_KEYS = ['folders','tickets','statusManual','clientStatuses','clientUpdates','archive','templates','notified','lastDaily','clientCfg','viewAll','gone','log','notifications','adminAudit','customTicketStatuses','slackNoTicket','slackSpaces','globalPlan','kpiCatalog','kpiMeasurements','kpiSnapshots','kpiItems','planTemplate','lastSync'];
 /* kvSoon / syncShared viven en p5.js (datos compartidos entre usuarios) */
 
 /* ---------- parsing de Zendesk ---------- */
@@ -678,7 +708,7 @@ async function refreshTicket(id, notify) {
   // Una ficha Solo Slack nunca se consulta ni se elimina mediante Zendesk.
   let d;
   try { d = await api('/zd/ticket/' + id); }
-  catch (e) { if (e.status === 403 || e.status === 404) { delete S.tickets[id]; delete C.comments[id]; delete C.slack[id]; UI.tabs = UI.tabs.filter(x => x !== id); if (UI.route.v === 'ticket' && UI.route.id === id) UI.route = { v: 'tickets', id: 'all' }; save(); } throw e; }
+  catch (e) { if (!isAdmin() && (e.status === 403 || e.status === 404)) { delete S.tickets[id]; delete C.comments[id]; delete C.slack[id]; UI.tabs = UI.tabs.filter(x => x !== id); if (UI.route.v === 'ticket' && UI.route.id === id) UI.route = { v: 'tickets', id: 'all' }; save(); } throw e; }
   if (d.deleted) { t.zdClosed = true; t.zdStatus = 'deleted'; t.readyToClose = true; return; }
   Object.assign(C.users, d.users || {});
   const old = C.comments[id] || [], oldIds = new Set(old.map(c => c.id));
@@ -769,10 +799,10 @@ async function syncSlack(force = false) {
       C.allowedSlackChannelIds = C.channels.map(c => String(c.id));
       C.workspaceUrl = ch.workspaceUrl || C.workspaceUrl || '';
       C.teamId = ch.teamId || C.teamId || '';
-      if (ch.workerVersion !== '5.10.9') {
+      if (!/^6\./.test(ch.workerVersion || '')) {
         UI.slackErr = ch.workerVersion
-          ? `La URL configurada responde con Worker ${ch.workerVersion}. Despliega el Worker v5.10.9 para separar las cuentas PM Hub de las identidades Slack; conserva los tokens y la configuración actual.`
-          : 'El Worker no informa su versión. Despliega worker.js v5.10.9; conserva los tokens y la configuración actual.';
+          ? `La URL configurada responde con Worker ${ch.workerVersion}. Despliega el Worker v6.0.0 para separar las cuentas PM Hub de las identidades Slack; conserva los tokens y la configuración actual.`
+          : 'El Worker no informa su versión. Despliega worker.js v6.0.0; conserva los tokens y la configuración actual.';
       } else UI.slackErr = '';
 
       autoLink();
@@ -943,7 +973,8 @@ function startTimers() {
     TM.zd = setInterval(() => isAdmin() ? syncZendesk(false) : syncAll(false, false), isAdmin() ? zdPoll : Math.max(45000, zdPoll));
   }
   TM.tk = setInterval(tick, 60000);
-  if (canSyncShared() && isAdmin()) TM.sh = setInterval(() => syncShared(), 45000);
+  if (hasDb()) TM.sh = setInterval(pollRev, 20000);
+  else if (canSyncShared() && isAdmin()) TM.sh = setInterval(() => syncShared(), 45000);
   if (canReadSlackData()) TM.sl = setInterval(() => syncSlack(false), Math.max(60, Math.min(900, Number(S.settings.slackPollSec) || 120)) * 1000);
   // Sin temporizador de IA: cada consulta requiere una acción explícita.
   TM.me = setInterval(loadMe, 180000);
@@ -1131,6 +1162,7 @@ function buildFinalSummary(t, auto) {
 }
 function archiveTicket(tid, o = {}) {
   const t = S.tickets[tid]; if (!t) return;
+  keepKpiItems(t);
   let text = o.text || buildFinalSummary(t, !!o.auto);
   const stamp = o.auto ? `— Cierre automático (sin IA) · ${fmtTS(Date.now())}` : `— Firmado: ${prettyUser(meName())} · ${fmtTS(Date.now())}`;
   if (!/^— (Firmado|Cierre automático)/m.test(text)) text = text.replace(/\s+$/, '') + '\n\n' + stamp + '\n';
@@ -1148,7 +1180,7 @@ const hasManualData = t => !!((t.notes || '').trim() || (t.meetings || []).lengt
 function purgeTicket(tid) {
   const t = S.tickets[tid]; if (!t) return false;
   if (hasManualData(t)) { archiveTicket(tid, { auto: true, reason: 'purge', text: buildFinalSummary(t, false).replace(/\s+$/, '') + `\n\nQuitado automáticamente: el ticket ya no está abierto en Zendesk (${t.zdStatus}).\n` }); return true; }
-  (S.gone = S.gone || {})[tid] = Date.now();
+  keepKpiItems(t); (S.gone = S.gone || {})[tid] = Date.now();
   delete S.tickets[tid]; delete C.comments[tid]; delete C.slack[tid];
   UI.tabs = UI.tabs.filter(x => x !== tid); if (UI.route.v === 'ticket' && UI.route.id === tid) UI.route = { v: 'dash', id: 'all' };
   return true;
@@ -1493,8 +1525,8 @@ const UI = {
   loginMsg: '', loginForm: { url: '', user: '' },
   daily: { scope: 'all' }, pend: { owner: '', type: '', overdue: false }, tplEdit: null, forceMeta: false,
   ticketAcl: {}, clientMeetings: { client: '' }, myTickets: { q: '', loading: false, loaded: false },
-  globalGanttMode: 'date', kpiTab: 'dashboard', kpiPeriod: isoDay(new Date()).slice(0,7), kpiClient: '*',
-  railCollapsed: !!loadJSON(RAIL_KEY, false),
+  globalGanttMode: 'date', kpiTab: 'tickets', kpiPeriod: isoDay(new Date()).slice(0,7), kpiClient: '*',
+  railCollapsed: innerWidth < 720 || !!loadJSON(RAIL_KEY, false),
   navScroll: Math.max(0, Number(loadJSON('pm_hub_nav_scroll_v1', 0)) || 0),
   aiPanelCollapsed: !!loadJSON('pm_ai_panel_collapsed_v1', false),
 };
@@ -1508,7 +1540,8 @@ function go(v, id) {
     return;
   }
   UI.route = { v, id }; UI.bell = false;
-  if (v === 'settings' || ['team','teamActivity','teamAudit'].includes(v)) { loadMe(); if (isAdmin()) loadUsers(); }
+  if (v === 'settings' || ['team','teamActivity','teamAudit'].includes(v)) { loadMe(); if (adminMode()) loadUsers(); if (v === 'teamAudit') UI.audit = null; if (v === 'settings') { UI.aiStat = null; loadHealth(); } }
+  if (v === 'inbox') { UI.inbox.id = 0; UI.inbox.cur = null; UI.inbox.list = null; }
   if (v === 'slack' || v === 'slackSearch') { UI.slackView.tab = 'channels'; UI.slackView.selected = ''; UI.slackView.detail = null; UI.slackView.loading = false; UI.slackErr = ''; }
   if (v === 'ticket' && !UI.tabs.includes(id)) UI.tabs.push(id);
   render();
@@ -1536,6 +1569,7 @@ function render() {
   const sc = $('.view') ? $('.view').scrollTop : 0;
   const tb = $('.tk-body') ? $('.tk-body').scrollTop : 0;
   const navScroll = $('.nav-scroll') ? $('.nav-scroll').scrollTop : (UI.navScroll || 0);
+  if (C.me && C.me.mustChange) { $('#app').innerHTML = `<div class="login-wrap"><div class="login card">${passwordHTML(true)}</div></div>`; return; }
   $('#app').innerHTML = railHTML() + `<div class="main">${tabsHTML()}<div class="view">${viewHTML()}</div></div>` + (UI.bell ? bellHTML() : '');
   const v = $('.view'); if (v) v.scrollTop = sc;
   const b = $('.tk-body'); if (b) b.scrollTop = tb;
@@ -1557,6 +1591,7 @@ function railHTML() {
     { v: 'ganttUser', icon: 'user', label: 'Gantt por usuario', group: 'PLANIFICACIÓN' },
     { v: 'myTickets', icon: 'file', label: 'Mis tickets', group: 'SEGUIMIENTO' },
     { v: 'tickets', icon: 'file', label: 'Tickets', group: 'SEGUIMIENTO' },
+    { v: 'inbox', icon: 'mail', label: isClient() ? 'Mis solicitudes' : 'Mesa de ayuda', group: 'SEGUIMIENTO' },
     { v: 'kpis', icon: 'chart', label: 'KPIs e indicadores', group: 'DIRECCIÓN' },
     { v: 'intake', icon: 'spark', label: 'Evaluación de requerimientos', group: 'DIRECCIÓN' },
     { v: 'meetings', icon: 'mic', label: 'Reuniones de clientes', group: 'COLABORACIÓN' },
@@ -1588,6 +1623,7 @@ function railHTML() {
       <div class="rail-actions">
         <button class="nav-link compact" data-act="bell" title="Notificaciones">${ic('bell', 18)}<span>Notificaciones</span><span class="dot" id="bellCount" style="display:none">0</span></button>
         ${settings}
+        ${isOwner() ? '' : `<button class="nav-link compact" data-act="pwOpen" title="Cambiar contraseña">${ic('shield', 18)}<span>Cambiar contraseña</span></button>`}
         <button class="nav-link compact" data-act="logout" title="Cerrar sesión">${ic('logout', 18)}<span>Cerrar sesión</span></button>
       </div>
     </div>
@@ -1607,7 +1643,7 @@ function tabsHTML() {
   const slackTab = isAdmin() && UI.slackView && UI.slackView.detail && UI.slackView.detail.channel
     ? `<div class="tab ${['slack','slackSearch'].includes(UI.route.v) ? 'on' : ''}" data-act="slackChannelFocus"><span class="t">${ic('hash',12)} #${esc(UI.slackView.detail.channel.name)}</span><span class="x" data-act="slackChannelClose">${ic('x',12)}</span></div>`
     : '';
-  return `<div class="tabs">${home}${tks}${slackTab}<div class="grow"></div><div class="sync">${aiPickerHTML()}<span class="me" title="${esc(SH.err ? 'Sin sincronizar con el equipo: ' + SH.err : SH.last ? 'Sincronizado con el equipo ' + ago(SH.last) : 'Sesión')}">${esc(prettyUser(meName()))} · ${esc(roleName())}${restricted() ? ' · ' + myClients().length + ' cliente(s)' : ''}${C.health && C.health.kv ? `<i class="sdot ${SH.err ? 'bad' : ''}"></i>` : ''}</span><span id="syncMsg">${syncHTML()}</span><button data-act="refresh" title="Actualizar ahora">${ic('refresh', 14)}<span>Actualizar</span></button></div></div>`;
+  return `<div class="tabs">${home}${tks}${slackTab}<div class="grow"></div><div class="sync">${modePill()}${aiPickerHTML()}<span class="me" title="${esc(SH.err ? 'Sin sincronizar con el equipo: ' + SH.err : SH.last ? 'Sincronizado con el equipo ' + ago(SH.last) : 'Sesión')}">${esc(prettyUser(meName()))} · ${esc(roleName())}${restricted() ? ' · ' + myClients().length + ' cliente(s)' : ''}${C.health && C.health.kv ? `<i class="sdot ${SH.err ? 'bad' : ''}"></i>` : ''}</span><span id="syncMsg">${syncHTML()}</span><button data-act="refresh" title="Actualizar ahora">${ic('refresh', 14)}<span>Actualizar</span></button></div></div>`;
 }
 function bellHTML() {
   const items = S.notifications.slice(0, 40).map(a => `<div class="al ${a.read ? '' : 'un'}" data-act="alertGo" data-id="${a.tid}" data-aid="${a.id}"><div>${ic(['vence','hours'].includes(a.kind) ? 'clock' : a.kind === 'avance' ? 'refresh' : a.kind === 'cal' ? 'cal' : 'bell', 16)}</div><div><div>${esc(a.text)}</div><div class="muted sm">${ago(a.ts)}</div></div></div>`).join('');
@@ -1912,7 +1948,7 @@ function kpiMetricValue(kpi, period, client, ignoreSnapshot = false) {
     const snap = (S.kpiSnapshots || []).find(x => x.kpiId === kpi.id && String(x.period) === String(period) && String(x.client || '') === String(client === '*' ? '' : client || ''));
     if (snap) return { value: snap.value == null ? null : Number(snap.value), detail: snap.detail || 'Cierre mensual guardado', unit: kpi.unit, snapshot: snap };
   }
-  const items=globalGanttItems().filter(x=>(!client||client==='*'||cmp(x.client)===cmp(client))&&(!period||!x.end||String(x.end).slice(0,7)===period||String(x.start||'').slice(0,7)===period));
+  const items=kpiGanttItems().filter(x=>(!client||client==='*'||cmp(x.client)===cmp(client))&&(!period||!x.end||String(x.end).slice(0,7)===period||String(x.start||'').slice(0,7)===period));
   const total=items.length, done=items.filter(x=>x.done||x.status==='Completado'), open=items.filter(x=>!x.done&&x.status!=='Completado');
   const pct=(a,b)=>b?Math.round(a*1000/b)/10:null;
   if(kpi.source==='gantt') {
@@ -1923,7 +1959,7 @@ function kpiMetricValue(kpi, period, client, ignoreSnapshot = false) {
       case 'unassigned': { const n=open.filter(x=>!x.who||norm(x.who)==='por asignar').length; return {value:n,detail:`${n} actividad(es) sin responsable`,unit:kpi.unit}; }
       case 'coverage': return {value:pct(items.filter(x=>x.start&&x.end).length,total),detail:`${items.filter(x=>x.start&&x.end).length} de ${total} actividades planificadas`,unit:kpi.unit};
       case 'milestones': { const hs=items.filter(x=>x.kind==='hito'), hd=hs.filter(x=>x.done||x.status==='Completado'); return {value:pct(hd.length,hs.length),detail:`${hd.length} de ${hs.length} hitos`,unit:kpi.unit}; }
-      case 'cycleTime': { const closed=Object.values(S.tickets||{}).filter(t=>t.closedAt&&t.createdAt&&(!client||client==='*'||cmp(t.client)===cmp(client))&&new Date(t.closedAt).toISOString().slice(0,7)===period); const avg=closed.length?Math.round(closed.reduce((a,t)=>a+Math.max(0,t.closedAt-new Date(t.createdAt).getTime())/864e5,0)/closed.length*10)/10:null; return {value:avg,detail:`${closed.length} ticket(s) cerrados en el periodo`,unit:'días'}; }
+      case 'cycleTime': { const closed=kpiClosedTickets().filter(t=>t.closedAt&&t.createdAt&&(!client||client==='*'||cmp(t.client)===cmp(client))&&new Date(t.closedAt).toISOString().slice(0,7)===period); const avg=closed.length?Math.round(closed.reduce((a,t)=>a+Math.max(0,t.closedAt-new Date(t.createdAt).getTime())/864e5,0)/closed.length*10)/10:null; return {value:avg,detail:`${closed.length} ticket(s) cerrados en el periodo`,unit:'días'}; }
       default:return {value:null,detail:'Métrica Gantt no reconocida',unit:kpi.unit};
     }
   }
@@ -1974,16 +2010,16 @@ function kpiDetailRows(kpi, period, client, ignoreSnapshot = false) {
     const m = kpiMetricValue(kpi, period, client, true).measurement;
     return m ? [{ title:'Medición manual del indicador', client:client==='*'?'Global':client, who:m.evaluatedBy||m.by||'', status:kpiState(kpi,m.value), result:kpiFmt(m.value,kpi.unit), note:[m.note,m.analysis].filter(Boolean).join(' · '), ticketId:'', source:'Registro manual' }] : [];
   }
-  const selected = globalGanttItems().filter(x =>
+  const selected = kpiGanttItems().filter(x =>
     (!client || client==='*' || cmp(x.client)===cmp(client)) &&
     (!period || String(x.start||'').slice(0,7)===period || String(x.end||'').slice(0,7)===period)
   );
   const completed = x => !!(x.done || x.status==='Completado');
   const rows = [];
   if (kpi.metric === 'cycleTime') {
-    Object.values(S.tickets||{}).filter(t=>t.closedAt&&t.createdAt&&(!client||client==='*'||cmp(t.client)===cmp(client))&&new Date(t.closedAt).toISOString().slice(0,7)===period).forEach(t=>{
+    kpiClosedTickets().filter(t=>t.closedAt&&t.createdAt&&(!client||client==='*'||cmp(t.client)===cmp(client))&&new Date(t.closedAt).toISOString().slice(0,7)===period).forEach(t=>{
       const days=Math.round(Math.max(0,t.closedAt-new Date(t.createdAt).getTime())/864e5*10)/10;
-      rows.push({title:t.subject||`Ticket #${t.id}`,client:t.client||'',who:agentName(t)||'',status:kpi.target!=null&&kpi.direction==='max'?(days<=Number(kpi.target)?'Cumple':'Incumple'):'Cerrado',result:`${days} días`,note:`Cerrado ${fmtTS(t.closedAt)}`,ticketId:String(t.id),source:'Zendesk'});
+      rows.push({title:t.subject||`Ticket #${t.id}`,client:t.client||'',who:t._who||agentName(t)||'',status:kpi.target!=null&&kpi.direction==='max'?(days<=Number(kpi.target)?'Cumple':'Incumple'):'Cerrado',result:`${days} días`,note:`Cerrado ${fmtTS(t.closedAt)}`,ticketId:String(t.id),source:'Zendesk'});
     });
     return rows;
   }
@@ -2017,7 +2053,7 @@ function kpiDetailModal(id, period, client) {
 }
 function kpiSnapshotSave() {
   if(!isAdmin())return;
-  const period=UI.kpiPeriod||isoDay(new Date()).slice(0,7), client=UI.kpiClient||'*', list=(S.kpiCatalog||[]).filter(k=>k.active!==false);
+  const period=UI.kpiPeriod||isoDay(new Date()).slice(0,7), client=UI.kpiClient||'*', list=(S.kpiCatalog||[]).filter(k=>k.active!==false&&k.source!=='facts');
   const existing=(S.kpiSnapshots||[]).some(x=>String(x.period)===String(period)&&String(x.client||'')===String(client==='*'?'':client));
   if(existing&&!confirm(`Ya existe un cierre guardado para ${kpiPeriodLabel(period)}. ¿Deseas actualizarlo con los datos actuales?`))return;
   S.kpiSnapshots=(S.kpiSnapshots||[]).filter(x=>!(String(x.period)===String(period)&&String(x.client||'')===String(client==='*'?'':client)));
@@ -2039,7 +2075,7 @@ function kpiDashboardView() {
   const period=UI.kpiPeriod||isoDay(new Date()).slice(0,7), clients=clientOptions().filter(clientOk);
   const client=isAdmin()?(UI.kpiClient||'*'):(clients.includes(UI.kpiClient)?UI.kpiClient:(clients[0]||'*'));
   UI.kpiClient=client;
-  const list=(S.kpiCatalog||[]).filter(k=>k.active!==false);
+  const list=(S.kpiCatalog||[]).filter(k=>k.active!==false&&k.source!=='facts');
   const compliant=list.filter(k=>kpiState(k,kpiMetricValue(k,period,client).value)==='Cumple').length;
   const measured=list.filter(k=>kpiMetricValue(k,period,client).value!==null).length;
   const saved=(S.kpiSnapshots||[]).some(x=>String(x.period)===String(period)&&String(x.client||'')===String(client==='*'?'':client));
@@ -2053,21 +2089,21 @@ function kpiDashboardView() {
     <div class="kpi-grid">${list.map(k=>kpiCard(k,period,client)).join('')||'<div class="empty">No hay indicadores activos. Añade uno desde el catálogo.</div>'}</div>`;
 }
 function kpiCatalogView() {
-  const list=S.kpiCatalog||[];
+  const all=S.kpiCatalog||[], list=all.filter(k=>!k.archived), old=all.filter(k=>k.archived);
   return `<div class="section-head"><div><h2>Catálogo de indicadores</h2><p class="muted sm">Cada KPI define propósito, fórmula, meta, frecuencia, responsable y referencia aplicable. Los indicadores manuales requieren registrar la evidencia del periodo.</p></div>${isAdmin()?`<button class="btn pri" data-act="kpiAdd">${ic('plus',14)} Agregar KPI</button>`:''}</div>
-    <div class="table-scroll"><table class="tb"><thead><tr><th>Indicador</th><th>Fuente</th><th>Meta</th><th>Frecuencia</th><th>Responsable</th><th>ISO / control</th><th>En dashboard</th><th></th></tr></thead><tbody>${list.map(k=>`<tr><td><b>${esc(k.name)}</b><div class="muted xs">${esc(k.formula||'')}</div></td><td>${k.source==='gantt'?'Gantt':'Manual / SGSI'}</td><td>${esc(kpiFmt(k.target,k.unit))}</td><td>${esc(k.frequency||'—')}</td><td>${esc(k.owner||'—')}</td><td>${esc(k.iso||'—')}</td><td><input type="checkbox" data-ch="kpiActive" data-id="${esc(k.id)}" ${k.active!==false?'checked':''} ${isAdmin()?'':'disabled'}></td><td>${isAdmin()?`<button class="ibtn" data-act="kpiEdit" data-id="${esc(k.id)}">${ic('edit',13)}</button><button class="ibtn" data-act="kpiDelete" data-id="${esc(k.id)}">${ic('trash',13)}</button>`:''}</td></tr>`).join('')}</tbody></table></div>`;
+    <div class="table-scroll"><table class="tb"><thead><tr><th>Indicador</th><th>Fuente</th><th>Meta</th><th>Frecuencia</th><th>Responsable</th><th>ISO / control</th><th>En dashboard</th><th></th></tr></thead><tbody>${list.map(k=>`<tr><td><b>${esc(k.name)}</b><div class="muted xs">${esc(k.formula||'')}</div></td><td>${k.source==='facts'?'Tickets':k.source==='gantt'?'Gantt':'Manual / SGSI'}</td><td>${esc(kpiFmt(k.target??null,k.unit))}</td><td>${esc(k.frequency||'—')}</td><td>${esc(k.owner||'—')}</td><td>${esc(k.iso||'—')}</td><td><input type="checkbox" data-ch="kpiActive" data-id="${esc(k.id)}" ${k.active!==false?'checked':''} ${isAdmin()?'':'disabled'}></td><td>${isAdmin()?`<button class="ibtn" data-act="kpiEdit" data-id="${esc(k.id)}">${ic('edit',13)}</button><button class="ibtn" data-act="kpiDelete" data-id="${esc(k.id)}">${ic('trash',13)}</button>`:''}</td></tr>`).join('')}</tbody></table></div>${old.length&&isAdmin()?`<details style="margin-top:14px"><summary>KPIs archivados (${old.length})</summary>${old.map(k=>`<div class="row sp kf-ver"><span>${esc(k.name)}</span><button class="btn sm" data-act="kpiRestore" data-id="${esc(k.id)}">Restaurar</button></div>`).join('')}</details>`:''}`;
 }
 function kpiGanttView() {
-  const list=(S.kpiCatalog||[]).filter(k=>k.source==='gantt');
+  const list=(S.kpiCatalog||[]).filter(k=>k.source==='gantt'&&!k.archived);
   return `<div class="section-head"><div><h2>Mediciones que se alimentan del Gantt</h2><p class="muted sm">Activa o desactiva las métricas que aparecerán en el Dashboard KPI. Las cifras se calculan desde el Gantt general y sus actividades vinculadas.</p></div></div>
     <div class="kpi-gantt-list">${list.map(k=>`<label class="kpi-gantt-row"><span><b>${esc(k.name)}</b><small>${esc(k.formula||'')}</small><em>${esc(k.iso||'')}</em></span><input type="checkbox" data-ch="kpiActive" data-id="${esc(k.id)}" ${k.active!==false?'checked':''} ${isAdmin()?'':'disabled'}></label>`).join('')||'<div class="empty">No hay mediciones Gantt configuradas.</div>'}</div>
     ${isAdmin()?`<button class="btn pri" data-act="kpiAdd" style="margin-top:14px">${ic('plus',14)} Añadir medición desde Gantt</button>`:''}`;
 }
 function kpiView() {
-  const tab=UI.kpiTab||'dashboard';
+  const tab=UI.kpiTab||'tickets';
   return `<div class="page wide-page kpi-page"><div class="section-head"><div><h1>KPIs e indicadores</h1><p class="lead">Seguimiento de desempeño de proyectos y eficacia del SGSI, con metas, responsables, frecuencia y evidencia.</p></div><span class="pill p-inference">ISO/IEC 27001:2022 · referencia</span></div>
-    <div class="kpi-tabs"><button class="${tab==='dashboard'?'on':''}" data-act="kpiTab" data-tab="dashboard">Dashboard KPI</button><button class="${tab==='catalog'?'on':''}" data-act="kpiTab" data-tab="catalog">Catálogo de indicadores</button><button class="${tab==='gantt'?'on':''}" data-act="kpiTab" data-tab="gantt">Mediciones del Gantt</button></div>
-    ${tab==='catalog'?kpiCatalogView():tab==='gantt'?kpiGanttView():kpiDashboardView()}
+    <div class="kpi-tabs"><button class="${tab==='tickets'?'on':''}" data-act="kpiTab" data-tab="tickets">KPIs de tickets</button><button class="${tab==='history'?'on':''}" data-act="kpiTab" data-tab="history">Cierres mensuales</button><button class="${tab==='dashboard'?'on':''}" data-act="kpiTab" data-tab="dashboard">Gantt y SGSI</button><button class="${tab==='catalog'?'on':''}" data-act="kpiTab" data-tab="catalog">Catálogo de indicadores</button><button class="${tab==='gantt'?'on':''}" data-act="kpiTab" data-tab="gantt">Mediciones del Gantt</button></div>
+    ${tab==='tickets'?kfTicketsView():tab==='history'?kfHistoryView():tab==='catalog'?kpiCatalogView():tab==='gantt'?kpiGanttView():kpiDashboardView()}
     <div class="kpi-footnote">Los KPI propuestos son una base configurable, no una lista obligatoria de ISO/IEC 27001. Deben ajustarse al alcance del SGSI, los riesgos, los objetivos aprobados, la aplicabilidad de los controles y la disponibilidad de datos verificables.</div>
   </div>`;
 }
@@ -2082,7 +2118,7 @@ function teamSubnav(active) {
   return `<div class="team-subnav" role="navigation" aria-label="Subpáginas del equipo">${items.map(([v,label,icon])=>`<button class="btn ${active===v?'pri':''}" data-act="nav" data-v="${v}">${ic(icon,14)} ${label}</button>`).join('')}</div>`;
 }
 function teamPage() {
-  return `<div class="page wide-page"><div class="section-head"><div><h1>Administración del equipo</h1><p class="lead">Gestiona integrantes, cuentas, contraseñas, perfiles, módulos y clientes autorizados.</p></div></div>${teamSubnav('team')}${usersCard()}</div>`;
+  return `<div class="page wide-page"><div class="section-head"><div><h1>Administración del equipo</h1><p class="lead">Gestiona integrantes, cuentas, contraseñas, perfiles, módulos y clientes autorizados.</p></div></div>${teamSubnav('team')}${adminMode()?usersCard():adminLockHTML('Administrar cuentas y permisos')}</div>`;
 }
 function teamActivityPage() {
   const logs=(S.log||[]).slice().sort((a,b)=>(b.at||0)-(a.at||0)).slice(0,100);
@@ -2100,7 +2136,7 @@ function teamActivityPage() {
 }
 function teamAuditPage() {
   const items=(S.adminAudit||[]).slice().reverse().slice(0,100);
-  return `<div class="page wide-page"><div class="section-head"><div><h1>Auditoría del equipo</h1><p class="lead">Registro de cambios administrativos en cuentas, permisos y configuración.</p></div><span class="pill p-grey">${items.length} registros</span></div>${teamSubnav('teamAudit')}<div class="card team-audit-card">${items.length?items.map(x=>`<article class="audit-mini"><b>${esc(prettyUser(x.by||'Sistema'))}</b><span>${esc(x.action||'Cambio administrativo')} · ${esc(fmtTS(x.at))}</span><small>${esc(x.detail||'')}</small></article>`).join(''):'<div class="empty">No hay cambios administrativos registrados.</div>'}</div></div>`;
+  return `<div class="page wide-page"><div class="section-head"><div><h1>Auditoría del equipo</h1><p class="lead">Registro de cambios administrativos en cuentas, permisos y configuración.</p></div></div>${teamSubnav('teamAudit')}${!adminMode()?adminLockHTML('La auditoría'):hasDb()?auditView():`<div class="card team-audit-card">${items.length?items.map(x=>`<article class="audit-mini"><b>${esc(prettyUser(x.by||'Sistema'))}</b><span>${esc(x.action||'Cambio administrativo')} · ${esc(fmtTS(x.at))}</span><small>${esc(x.detail||'')}</small></article>`).join(''):'<div class="empty">No hay cambios administrativos registrados.</div>'}</div>`}</div>`;
 }
 function myTicketsView() {
   if (!isAdmin() && UI.myTickets.loading) return `<div class="page wide-page my-tickets-page"><div class="empty"><span class="spin">${ic('refresh',20)}</span><p>Verificando la membresía actual de Slack para tus tickets…</p><p class="muted sm">La lista aparecerá cuando termine la comprobación de membresía en Slack.</p></div></div>`;
@@ -2187,6 +2223,7 @@ function viewBody() {
     case 'gantt': return isAdmin() ? globalGanttView(UI.globalGanttScope === 'user' ? 'user' : 'all', UI.globalGanttTargetUser || meName()) : globalGanttUserView();
     case 'ganttUser': return isAdmin() ? globalGanttView('user', UI.globalGanttTargetUser || meName()) : globalGanttUserView();
     case 'kpis': return kpiView();
+    case 'inbox': return inboxView();
     case 'intake': return intakeView();
     case 'meetings': return clientMeetingsView();
     case 'status': return statusView();
@@ -2873,7 +2910,7 @@ function ticketHistoryTab(t) {
   const items = (t.audit || []).map((x,i)=>({...x,_source:'ticket',_index:i})).sort((a,b)=>(b.at||0)-(a.at||0));
   const logs = (S.log || []).filter(x=>String(x.tid)===String(t.id)).map((x,i)=>({...x,_source:'log',_index:i})).sort((a,b)=>(b.at||0)-(a.at||0));
   const all = [...items, ...logs].sort((a,b)=>(b.at||0)-(a.at||0));
-  return `<div class="sec"><div class="row sp"><h3>Historial de cambios · ${isSlackOnlyRecord(t) ? 'Slack · #' + esc(t.slackName || '') : '#' + esc(t.id)}</h3><span class="muted sm">Cada cambio registra usuario y fecha${isAdmin()?' · El administrador puede retirar entradas':''}</span></div>${all.length?`<div class="audit-list">${all.map(x=>`<article><div class="audit-avatar">${esc(inits(prettyUser(x.by||'Sistema')))}</div><div class="audit-entry-content"><b>${esc(prettyUser(x.by||'Sistema'))}</b><span>${esc(x.action||'Actualización')} · ${esc(fmtTS(x.at))}</span>${x.detail||x.txt?`<p>${esc(x.detail||x.txt)}</p>`:''}</div>${isAdmin()?`<button class="ibtn audit-delete" data-act="historyDelete" data-tid="${esc(t.id)}" data-source="${x._source}" data-hid="${esc(x.id||'')}" data-hat="${Number(x.at||0)}" title="Eliminar esta entrada del historial">${ic('trash',13)}</button>`:''}</article>`).join('')}</div>`:'<div class="empty">Aún no hay modificaciones registradas.</div>'}</div>`;
+  return `<div class="sec"><div class="row sp"><h3>Historial de cambios · ${isSlackOnlyRecord(t) ? 'Slack · #' + esc(t.slackName || '') : '#' + esc(t.id)}</h3><span class="muted sm">Cada cambio registra usuario y fecha</span>${isAdmin()&&hasDb()?`<button class="btn sm" data-act="versions" data-id="${esc(t.id)}">${ic('clock',13)} Versiones</button>`:''}</div>${all.length?`<div class="audit-list">${all.map(x=>`<article><div class="audit-avatar">${esc(inits(prettyUser(x.by||'Sistema')))}</div><div class="audit-entry-content"><b>${esc(prettyUser(x.by||'Sistema'))}</b><span>${esc(x.action||'Actualización')} · ${esc(fmtTS(x.at))}</span>${x.detail||x.txt?`<p>${esc(x.detail||x.txt)}</p>`:''}</div>${isAdmin()?`<button class="ibtn audit-delete" data-act="historyDelete" data-tid="${esc(t.id)}" data-source="${x._source}" data-hid="${esc(x.id||'')}" data-hat="${Number(x.at||0)}" title="Eliminar esta entrada del historial">${ic('trash',13)}</button>`:''}</article>`).join('')}</div>`:'<div class="empty">Aún no hay modificaciones registradas.</div>'}</div>`;
 }
 
 /* ---------- reuniones generales por cliente ---------- */
@@ -2971,9 +3008,9 @@ function aiModelCard() {
   const list = (arr, cur, def) => [opt('', cur, 'Automático (' + (def || 'el mejor disponible') + ')'), ...(arr || []).map(m => opt(m, cur))].join('') + (cur && !(arr || []).includes(cur) ? opt(cur, cur, cur + ' (no listado)') : '');
   const gem = pv === 'gemini', grq = pv === 'groq';
   return `<div class="card stack" style="margin-bottom:16px"><h3>Modelo de IA</h3>
-    <div class="muted sm">Solo se ofrecen modelos Gemini Flash / Flash-Lite y los modelos de Groq disponibles para tu llave. Si eliges un modelo concreto, PM Hub usa exactamente ese modelo y no lo sustituye en silencio. Solo el modo Automático puede probar otro modelo disponible.</div>
+    <div class="muted sm">Solo se ofrecen modelos Gemini Flash / Flash-Lite y los modelos de Groq disponibles para tu llave. Se usa primero el que elijas. Si no responde o se quedó sin cupo, contesta otro proveedor y aquí ves cuál fue. Repetir una consulta con los mismos datos no gasta cupo.</div>
     <div class="row wrap" style="gap:16px;align-items:flex-end">
-      <div style="min-width:180px"><label class="lb">Proveedor</label><select data-ch="aiProv"><option value="auto" ${pv === 'auto' ? 'selected' : ''}>Automático (Groq → Gemini)</option><option value="groq" ${grq ? 'selected' : ''}>Solo Groq</option><option value="gemini" ${gem ? 'selected' : ''}>Solo Gemini</option></select></div>
+      <div style="min-width:180px"><label class="lb">Proveedor</label><select data-ch="aiProv"><option value="auto" ${pv === 'auto' ? 'selected' : ''}>Automático (recomendado)</option><option value="groq" ${grq ? 'selected' : ''}>Groq primero</option><option value="gemini" ${gem ? 'selected' : ''}>Gemini primero</option></select></div>
       ${gem ? `<div style="min-width:240px"><label class="lb">Modelo Gemini</label><select data-ch="aiModel" data-k="geminiModel">${list(M && M.gemini, s.geminiModel, M && M.defaults.gemini)}</select></div>` : ''}
       ${grq ? `<div style="min-width:240px"><label class="lb">Modelo Groq</label><select data-ch="aiModel" data-k="groqModel">${list(M && M.groq, s.groqModel, M && M.defaults.groq)}</select></div>` : ''}
       <button class="btn" data-act="aiModels">${ic('refresh', 14)} Ver modelos disponibles</button><button class="btn pri" data-act="aiTest">Probar IA</button>
@@ -3009,11 +3046,13 @@ function settingsView() {
   const inp = (k, label, type = 'text', hint = '') => `<label class="lb">${label}</label><input type="${type}" data-ch="set" data-k="${k}" ${type === 'number' ? 'data-n="1"' : ''} value="${esc(s[k])}">${hint ? `<div class="muted sm" style="margin-top:3px">${hint}</div>` : ''}`;
   const chk = (k, label) => `<label class="row" style="margin-top:10px"><input type="checkbox" data-ch="setChk" data-k="${k}" ${s[k] ? 'checked' : ''}> ${label}</label>`;
   const unl = C.channels.filter(c => !c.archived && !Object.values(S.tickets).some(t => t.slackId === c.id));
-  return `<div class="page"><h1>Ajustes</h1><p class="lead">Tus notas y pendientes se guardan solo en este navegador. Las llaves de Zendesk, Slack e IA viven en el Worker, no aquí. Versión ${VERSION}.</p>
+  return `<div class="page"><h1>Ajustes</h1><p class="lead">Los datos del equipo se guardan en el servidor; estos ajustes son de este navegador. Las llaves viven en el Worker, no aquí. Versión ${VERSION}.</p>
     <div class="card stack" style="margin-bottom:16px"><h3>Conexión</h3>${DEFAULT_WORKER_URL ? `<div class="notice-manual-ai">Worker central configurado para todos los usuarios. La dirección ya no se solicita en cada inicio de sesión.</div>` : inp('workerUrl', 'URL del Worker', 'url', 'Este campo solo aplica a este navegador; para todos los usuarios configura config.js.')}
       <div class="muted sm">Sesión iniciada como <b>${esc((session() || {}).user || '')}</b>, vence ${esc(fmtTS((session() || {}).exp))}.</div>
-      <div class="row"><button class="btn pri" data-act="testConn">Probar conexión</button><button class="btn" data-act="logout">${ic('logout', 14)} Cerrar sesión</button>${h ? `<span class="pill ${h.zendesk ? 'p-green' : 'p-red'}">Zendesk</span><span class="pill ${h.slack ? 'p-green' : 'p-red'}">Slack</span><span class="pill ${h.ai ? 'p-green' : 'p-red'}">IA</span><span class="pill ${h.kv ? 'p-green' : 'p-grey'}">KV</span><span class="pill p-grey">Worker ${esc(h.version || 'sin versión')}</span><span class="muted sm">${esc(h.model || '')}</span>` : ''}</div></div>
+      <div class="row"><button class="btn pri" data-act="testConn">Probar conexión</button><button class="btn" data-act="logout">${ic('logout', 14)} Cerrar sesión</button>${h ? `<span class="pill ${h.zendesk ? 'p-green' : 'p-red'}">Zendesk</span><span class="pill ${h.slack ? 'p-green' : 'p-red'}">Slack</span><span class="pill ${h.ai ? 'p-green' : 'p-red'}">IA</span><span class="pill ${h.kv ? 'p-green' : 'p-grey'}">Datos compartidos</span><span class="pill p-grey">Worker ${esc(h.version || 'sin versión')}</span><span class="muted sm">${esc(h.model || '')}</span>` : ''}</div></div>
+    ${healthCard()}
     ${aiModelCard()}
+    <div class="card" style="margin-bottom:16px"><div style="width:260px">${inp('aiPerHour', 'Consultas de IA por hora (freno contra clics repetidos)', 'number')}</div></div>
     ${ticketStatusesCard()}
     <div class="card" style="margin-bottom:16px"><h3>Equipo y accesos</h3><p class="muted sm">La administración de integrantes, contraseñas, roles y permisos tiene su propio espacio.</p><button class="btn pri" data-act="nav" data-v="team">${ic('users',14)} Administrar equipo y accesos</button></div>
     <div class="card" style="margin-bottom:16px"><h3>Qué tickets entran</h3>${inp('keywords', 'Palabras clave del Formulario de Zendesk', 'text', 'Entran los tickets cuyo «Formulario» contenga alguna (separadas por coma): evolutivo, deuda técnica, proyecto.')}
@@ -3241,7 +3280,7 @@ function clientStatusView() {
     : 'No hay requerimientos registrados para este cliente en Status por cliente.';
   return `<div class="page wide-page client-portal">
     <div class="client-portal-head ${image ? 'has-logo' : 'no-logo'}">
-      ${image ? `<div class="client-portal-visual"><img class="client-portal-logo" src="${esc(image)}" alt="Logo de ${esc(selected)}" onerror="this.closest('.client-portal-visual').style.display='none'"></div>` : ''}
+      ${image ? `<div class="client-portal-visual"><img class="client-portal-logo" src="${esc(image)}" alt="Logo de ${esc(selected)}"></div>` : ''}
       <div class="client-portal-head-copy"><span class="client-portal-kicker">PM HUB · SEGUIMIENTO</span><h1>${esc(selected||'Status de requerimientos')}</h1><p class="lead">Consulta el estado de tus requerimientos, el avance actual y los siguientes pasos comunicados por el equipo.</p><div class="client-portal-public-note">${ic('shield-check',14)} Información aprobada para el cliente</div>${isAdmin() ? `<div class="client-portal-admin-tools"><button class="btn sm" data-act="clientBrandEdit">${ic('image',13)} Configurar logo del cliente</button></div>` : ''}</div>
       <div class="client-portal-mark">${ic('eye',25)}<b>Vista cliente</b></div>
     </div>
@@ -3903,6 +3942,7 @@ const PM_MODULES = [
   { id: 'pending', label: 'Pendientes', group: 'Seguimiento' },
   { id: 'daily', label: 'Update del día', group: 'Seguimiento' },
   { id: 'ticket', label: 'Detalle de tickets', group: 'Seguimiento' },
+  { id: 'inbox', label: 'Mesa de ayuda', group: 'Seguimiento' },
   { id: 'gantt', label: 'Gantt general', group: 'Planificación' },
   { id: 'ganttUser', label: 'Gantt por usuario', group: 'Planificación' },
   { id: 'kpis', label: 'KPIs e indicadores', group: 'Dirección' },
@@ -4001,7 +4041,7 @@ const VIEW_CH = new Set(['myTicketsSearch','dfilter','calSel','calOpt','stSel','
 const AI_ACT = new Set(['triageEval','transcribeSaved','aiMenu','aiRun','aiStop','analyze','techRead','repAI','owedAI','owedBatch','aiBatch','stAI','briefAI','dailyAI','tplPolish','summarize','finalAI','aiModels','portfolioAI']);
 function roGuard(kind, name, el) {
   // El inicio de sesión debe poder ejecutarse antes de que exista una sesión o permisos de módulos.
-  if (kind === 'act' && ['doLogin','logout','bell','alertsRead','closeModal','noop'].includes(name)) return true;
+  if (kind === 'act' && ['doLogin','logout','bell','alertsRead','closeModal','noop','reload','pwOpen','pwSave','adminOn','adminOff','adminConfirm'].includes(name)) return true;
   if (kind === 'act' && name === 'nav') {
     const target = moduleForRoute(el && el.dataset.v), allowed = canViewModule(target);
     if (!allowed) toast(`No tienes acceso al módulo ${moduleLabel(target)}.`, 'err');
@@ -4039,10 +4079,10 @@ function roGuard(kind, name, el) {
 const PROFILE_MAP = {
   // Reuniones de clientes es un permiso opcional: no se concede por defecto.
   // El administrador lo activa individualmente desde la matriz de cada usuario.
-  pm: { label: 'Project Manager · coordinación y seguimiento', role: 'editor', roleName: 'Project Manager', all: false, permissions: makePermissions(['dash','status','slack','cal','owed','pending','daily','ticket','gantt','ganttUser','kpis','intake','templates','archive'], ['dash','status','slack','cal','owed','pending','daily','ticket','gantt','kpis','intake'], []) },
-  dev: { label: 'Tecnología · ejecución y asignación técnica', role: 'editor', roleName: 'Tecnología', all: false, permissions: makePermissions(['status','slack','cal','pending','daily','ticket','gantt','ganttUser','kpis'], ['slack','cal','pending','daily','ticket','gantt'], []) },
+  pm: { label: 'Project Manager · coordinación y seguimiento', role: 'editor', roleName: 'Project Manager', all: false, permissions: makePermissions(['dash','status','slack','cal','owed','pending','daily','ticket','gantt','ganttUser','kpis','intake','templates','archive','inbox'], ['dash','status','slack','cal','owed','pending','daily','ticket','gantt','kpis','intake','inbox'], []) },
+  dev: { label: 'Tecnología · ejecución y asignación técnica', role: 'editor', roleName: 'Tecnología', all: false, permissions: makePermissions(['status','slack','cal','pending','daily','ticket','gantt','ganttUser','kpis','inbox'], ['slack','cal','pending','daily','ticket','gantt','inbox'], []) },
   custom: { label: 'Otra área · permisos personalizados', role: 'editor', roleName: 'Rol personalizado', all: false, permissions: makePermissions([], [], []) },
-  client: { label: 'Cliente · consulta de Status publicado', role: 'lector', roleName: 'Cliente', all: false, permissions: makePermissions(['clientStatus'], [], []) },
+  client: { label: 'Cliente · Status publicado y sus solicitudes', role: 'lector', roleName: 'Cliente', all: false, permissions: makePermissions(['clientStatus','inbox'], [], []) },
 };
 const PROFILES = Object.entries(PROFILE_MAP).map(([id, p]) => [id, p.label, p]);
 const clonePerms = p => JSON.parse(JSON.stringify(p || makePermissions([], [], [])));
@@ -4134,17 +4174,20 @@ async function loadMe(options = {}) {
     }
     return true;
   } catch (e) {
+    UI.meStatus = e.status || 0;
     // Nunca se concede privilegio de administrador usando una sesión local sin validar.
     return false;
   }
 }
 async function loadUsers(forceSlackRefresh = false) {
+  if (!adminMode()) return;
   try { const j = await api('/users'); UI.um.users = j.users || []; UI.um.kv = j.kv !== false; UI.um.loaded = true; UI.um.err = ''; }
   catch (e) { UI.um.err = e.message; UI.um.loaded = true; if (e.status === 501 || /KV|almacenamiento compartido/i.test(e.message)) UI.um.kv = false; }
   // No importamos ni mostramos el directorio de Slack como cuentas PM Hub. El Worker reconoce la membresía por correo/nombre internamente.
   if (UI.route.v === 'settings' || ['team','teamActivity','teamAudit'].includes(UI.route.v)) softRender();
 }
 const seenTxt = ts => !ts ? 'nunca' : (Date.now() - ts < 6 * 60000 ? '<span class="online"></span>conectado' : ago(ts));
+const inboxDefault = p => p === 'pm' ? 'cliente' : 'area';
 function accessModal() {
   const e = UI.um.edit, pf = profDef(e.profile), custom = e.profile === 'custom', allClients = false;
   openModal(`<div class="row sp"><div><h2>Roles y permisos de ${esc(prettyUser(e.user))}</h2><p class="muted sm">Define módulos y clientes autorizados. Slack reconoce la pertenencia a canales internamente; no se crean cuentas Slack en PM Hub.</p></div><button class="btn" data-act="closeModal">Cerrar</button></div>
@@ -4154,10 +4197,11 @@ function accessModal() {
     <label class="lb">Correo de la cuenta <span class="muted sm">(se usa para vincular automáticamente con el mismo correo de Slack)</span></label><input type="email" data-ch="umEdit" data-k="email" value="${esc(e.email || '')}" placeholder="nombre@empresa.com"><div class="muted xs">La identidad de Slack se reconoce internamente; no se administra como una cuenta PM Hub independiente.</div>
     ${custom ? `<label class="lb">Nombre del rol</label><input type="text" data-ch="umEdit" data-k="roleName" value="${esc(e.roleName || 'Rol personalizado')}" placeholder="Ej. Analista de proyectos">
       <label class="lb">Tipo de usuario</label><select data-ch="umEdit" data-k="baseRole"><option value="editor" ${e.role !== 'lector' ? 'selected' : ''}>Colaborador · puede editar módulos habilitados</option><option value="lector" ${e.role === 'lector' ? 'selected' : ''}>Consulta · solo lectura</option></select>` : `<div class="role-summary"><b>${esc(pf.roleName)}</b><span>${pf.role === 'admin' ? 'Acceso completo y administración de usuarios.' : pf.role === 'lector' ? 'Consulta sin edición ni IA.' : 'Perfil base editable por módulo para este integrante.'}</span></div>`}
-    ${e.profile === 'client' ? `<div class="role-summary"><b>Acceso de cliente</b><span>Este perfil solo puede consultar el Status publicado. Para habilitar otros módulos, selecciona otro perfil.</span></div>` : permissionEditor(e.permissions || pf.permissions, 'umEditPerm', e.role)}
+    ${e.profile === 'client' ? '' : `<div class="create-user-grid"><label class="lb">Tickets que ve en Mesa de ayuda<select data-ch="umEdit" data-k="inboxScope">${[['cliente','Los de sus clientes'],['area','Los de su área'],['propios','Solo los suyos'],['todo','Todos']].map(([v,l])=>`<option value="${v}" ${v===(e.inboxScope||inboxDefault(e.profile))?'selected':''}>${l}</option>`).join('')}</select></label><label class="lb">Áreas a las que pertenece (separadas por coma)<input type="text" data-ch="umEdit" data-k="areas" value="${esc((e.areas||[]).join(', '))}" placeholder="${esc(allAreas().slice(0,3).join(', '))}"></label></div>`}
+    ${e.profile === 'client' ? `<div class="role-summary"><b>Acceso de cliente</b><span>Este perfil consulta el Status publicado y abre o responde sus propias solicitudes. Para habilitar otros módulos, selecciona otro perfil.</span></div>` : permissionEditor(e.permissions || pf.permissions, 'umEditPerm', e.role)}
     ${custom ? `<div class="notice-manual-ai">El acceso global está reservado al administrador principal. Selecciona los clientes autorizados.</div>${clientPicker(Array.isArray(e.clients) ? e.clients : [], 'umEditClient')}` : (!pf.all ? clientPicker(Array.isArray(e.clients) ? e.clients : [], 'umEditClient') : '<div class="muted sm" style="margin-top:12px">Acceso global reservado al administrador principal.</div>')}
     <div class="row" style="margin-top:18px;justify-content:flex-end"><button class="btn" data-act="closeModal">Cancelar</button><button class="btn pri" data-act="userAccessSave">Guardar permisos</button></div>
-    <div class="muted sm" style="margin-top:10px">Para aplicar las restricciones también a las peticiones directas, actualiza el Worker de Cloudflare con el parche RBAC incluido.</div>`);
+    <div class="muted sm" style="margin-top:10px">Al guardar se cierran las sesiones abiertas de esta persona.</div>`);
 }
 function usersCard() {
   if (!isAdmin()) return '';
@@ -4173,7 +4217,7 @@ function usersCard() {
       <td class="muted sm">${u.src === 'env' ? 'Cloudflare' : 'Creado en la web'}</td><td class="sm">${seenTxt(u.seen)}</td>
       <td style="white-space:nowrap">${edit ? (u.active===false ? `<button class="btn sm" data-act="userAccess" data-u="${esc(u.user)}">${ic('edit',13)} Roles y permisos</button> <button class="btn sm pri" data-act="userActivate" data-u="${esc(u.user)}">Reactivar</button>` : `<button class="btn sm" data-act="userAccess" data-u="${esc(u.user)}">${ic('edit', 13)} Roles y permisos</button> <button class="btn sm" data-act="userReset" data-u="${esc(u.user)}">Restablecer clave</button> <button class="btn sm danger" data-act="userDel" data-u="${esc(u.user)}">${ic('trash', 13)} Desactivar</button>`) : ''}</td></tr>`;
   }).join('');
-  const cred = UI.um.cred ? `<div class="aibox" style="margin-top:12px"><h4>Clave generada · visible para la administradora</h4><div>Usuario: <b id="cr_user">${esc(UI.um.cred.user)}</b> · Rol: ${esc(UI.um.cred.roleName || ROLE_LABEL[UI.um.cred.role])} · Acceso: ${esc(scopeTxt(UI.um.cred.clients))}</div><div style="margin-top:8px">Contraseña temporal: <code id="cr_pass" style="font-size:15px;user-select:all">${esc(UI.um.cred.pass)}</code></div><p class="muted xs" style="margin-top:8px">Guárdala ahora y entrégala al integrante. Por seguridad, PM Hub conserva solo el hash de la contraseña; si la pierdes, puedes generar otra con «Restablecer clave».</p><div class="row" style="margin-top:8px"><button class="btn sm" data-act="copyEl" data-el="cr_pass">${ic('copy', 13)} Copiar contraseña</button><button class="btn sm" data-act="copyCred">${ic('copy', 13)} Copiar mensaje</button></div></div>` : '';
+  const cred = UI.um.cred ? `<div class="aibox" style="margin-top:12px"><h4>Clave generada · visible para la administradora</h4><div>Usuario: <b id="cr_user">${esc(UI.um.cred.user)}</b> · Rol: ${esc(UI.um.cred.roleName || ROLE_LABEL[UI.um.cred.role])} · Acceso: ${esc(scopeTxt(UI.um.cred.clients))}</div><div style="margin-top:8px">Contraseña temporal: <code id="cr_pass" style="font-size:15px;user-select:all">${esc(UI.um.cred.pass)}</code></div><p class="muted xs" style="margin-top:8px">Guárdala ahora y entrégala al integrante. Es temporal: la persona debe cambiarla al entrar. PM Hub solo guarda su hash.</p><div class="row" style="margin-top:8px"><button class="btn sm" data-act="copyEl" data-el="cr_pass">${ic('copy', 13)} Copiar contraseña</button><button class="btn sm" data-act="copyCred">${ic('copy', 13)} Copiar mensaje</button></div></div>` : '';
   const d = UI.um.draft, pf = profDef(d.profile), custom = d.profile === 'custom';
   const create = kvOk ? (UI.um.createOpen ? `<div class="aibox create-user" id="umCreatePanel" style="margin-top:12px">
       <div class="row sp"><div><h4>Nuevo usuario PM Hub</h4><p class="muted sm">PM Hub generará una contraseña aleatoria segura. Solo la administradora podrá verla al crear la cuenta.</p></div><button class="btn sm" data-act="userCreateToggle">Cerrar</button></div>
@@ -4184,10 +4228,11 @@ function usersCard() {
       <div class="muted xs">Los integrantes de Slack no se crean como cuentas PM Hub. La pertenencia a canales se reconoce internamente con el correo y el nombre del integrante.</div>
       ${custom ? `<div class="create-user-grid"><label class="lb">Nombre del rol<input type="text" data-ch="umDraft" data-k="roleName" value="${esc(d.roleName || 'Rol personalizado')}" placeholder="Ej. Analista de proyectos"></label>
         <label class="lb">Tipo de usuario<select data-ch="umDraft" data-k="baseRole"><option value="editor" ${d.role !== 'lector' ? 'selected' : ''}>Colaborador · puede editar</option><option value="lector" ${d.role === 'lector' ? 'selected' : ''}>Consulta · solo lectura</option></select></label></div>` : `<div class="role-summary"><b>${esc(pf.roleName)}</b><span>Perfil base. Puedes ajustar los módulos de este integrante antes de crear su cuenta.</span></div>`}
+      ${d.profile === 'client' ? '' : `<div class="create-user-grid"><label class="lb">Tickets que ve en Mesa de ayuda<select data-ch="umDraft" data-k="inboxScope">${[['cliente','Los de sus clientes'],['area','Los de su área'],['propios','Solo los suyos'],['todo','Todos']].map(([v,l])=>`<option value="${v}" ${v===(d.inboxScope||inboxDefault(d.profile))?'selected':''}>${l}</option>`).join('')}</select></label><label class="lb">Áreas a las que pertenece (separadas por coma)<input type="text" data-ch="umDraft" data-k="areas" value="${esc((d.areas||[]).join(', '))}" placeholder="${esc(allAreas().slice(0,3).join(', '))}"></label></div>`}
       ${d.profile === 'client' ? `<div class="role-summary"><b>Acceso de cliente</b><span>Este perfil solo puede consultar el Status publicado.</span></div>` : permissionEditor(d.permissions || pf.permissions, 'umPerm', d.role)}
       <div class="notice-manual-ai">El acceso global está reservado al administrador principal. Los usuarios se crean desde esta página; no debes declararlos como variables individuales en Cloudflare.</div>
       ${!pf.all ? clientPicker(d.clients, 'umClient') : ''}
-      <div class="notice-manual-ai" style="margin-top:12px">La contraseña se genera automáticamente al crear la cuenta. Se mostrará aquí para que puedas copiarla y entregarla; los usuarios no podrán cambiarla.</div>
+      <div class="notice-manual-ai" style="margin-top:12px">La contraseña se genera automáticamente al crear la cuenta. Se mostrará aquí para que puedas copiarla y entregarla; es temporal y la persona creará la suya al entrar.</div>
       <div class="row wrap" style="margin-top:14px;justify-content:space-between"><span class="muted sm">Crea únicamente cuentas PM Hub. Los miembros y los IDs de Slack se reconocen por la API y no aparecen como usuarios.</span><button class="btn pri" data-act="userCreate">${ic('plus', 14)} Crear usuario y generar clave</button></div></div>` : '') : `<div class="notice-manual-ai" style="margin-top:12px"><b>No se pueden crear cuentas todavía.</b> El Worker respondió sin el binding KV <code>STATE</code>. En Cloudflare, abre Settings → Bindings → Add → KV namespace, asigna el nombre <code>STATE</code> y selecciona el namespace de PM Hub. Después pulsa «Actualizar usuarios».</div>`;
   return `<div class="card team-card" style="margin-bottom:16px"><div class="section-head"><div><h3>Equipo y accesos</h3><p>Solo aparecen cuentas con usuario de acceso a PM Hub. Los miembros e IDs de Slack no son cuentas de la plataforma: se reconocen por la API para validar nombres y pertenencia a canales, pero nunca se agregan a esta lista.</p></div><div class="row wrap"><span class="pill p-inference">${list.length} usuario(s)</span>${kvOk?`<button class="btn sm pri" data-act="userCreateToggle">${ic('plus',13)} ${UI.um.createOpen?'Cerrar formulario':'Crear usuario PM Hub'}</button>`:''}<button class="btn sm" data-act="usersReload">${ic('refresh',13)} Actualizar usuarios</button></div></div>
     <div class="muted sm" style="margin:4px 0 10px">Tu perfil: <b>${esc(roleName())}</b>. Los permisos de módulo se combinan con el alcance de clientes. El administrador conserva acceso total.</div>
@@ -4201,13 +4246,23 @@ function MODULES_ACCESS_SUMMARY(p) {
 }
 
 /* ---------- datos compartidos entre usuarios (3-way merge sobre KV) ---------- */
-const SH_T = ['client','subject','type','zdStatus','ticketNo','createdAt','updatedAt','zdClosed','steps','reminders','plan','meetings','notes','internal','deliveryManual','dateAsked','rep','ai','triage','requirement','slackId','slackName','slackAuto','slackMatch','slackManualOff','slackOnly','slackOnlyActive','lastSlackTs','slackArchived','slackArchivedReal','slackUnreadable','formName','formId','converted','tech','sumManual','sig','audit','updatedBy','updatedAtAudit','ganttOrderMode','ganttOverrides','statusHistory','closedAt'];
-const SH_TOP = ['folders', 'archive', 'templates', 'clientCfg', 'viewAll', 'statusManual', 'clientStatuses', 'planTemplate', 'clientUpdates', 'adminAudit', 'customTicketStatuses', 'slackNoTicket', 'slackSpaces', 'globalPlan', 'kpiCatalog', 'kpiMeasurements', 'kpiSnapshots'];
+const SH_T = ['client','subject','type','zdStatus','ticketNo','createdAt','updatedAt','zdClosed','steps','reminders','plan','meetings','notes','internal','deliveryManual','dateAsked','rep','ai','triage','requirement','slackId','slackName','slackAuto','slackMatch','slackManualOff','slackOnly','slackOnlyActive','lastSlackTs','slackArchived','slackArchivedReal','slackUnreadable','formName','formId','converted','tech','sumManual','sig','audit','updatedBy','updatedAtAudit','ganttOrderMode','ganttOverrides','statusHistory','closedAt','kf'];
+const SH_TOP = ['folders', 'archive', 'templates', 'clientCfg', 'viewAll', 'statusManual', 'clientStatuses', 'planTemplate', 'clientUpdates', 'adminAudit', 'customTicketStatuses', 'slackNoTicket', 'slackSpaces', 'globalPlan', 'kpiCatalog', 'kpiMeasurements', 'kpiSnapshots', 'kpiItems'];
 const BASE_K = 'pm_base_v1';
-const SH = { rev: 0, base: null, busy: false, pending: null, quiet: false, dirty: false, err: '', at: 0, by: '', timer: null };
+const SH = { conflicts: [], rev: 0, base: null, busy: false, pending: null, quiet: false, dirty: false, err: '', at: 0, by: '', timer: null };
 const emptyish = v => v == null || v === '' || v === false || (Array.isArray(v) ? !v.length : (typeof v === 'object' && Object.values(v).every(emptyish)));
 const stable = v => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x)) ? Object.keys(x).sort().reduce((o, key) => (o[key] = x[key], o), {}) : x);
 const same = (a, b) => (emptyish(a) && emptyish(b)) || stable(a) === stable(b);
+const CONFLICT_K = { internal: 'el estado', deliveryManual: 'la fecha de cierre', estado: 'el estado', resp: 'el responsable', text: 'un texto', title: 'un título', who: 'un responsable', due: 'una fecha', start: 'una fecha', end: 'una fecha', status: 'un estado', target: 'una meta', name: 'un nombre' };
+/* Dos personas editaron el mismo texto: se conserva el mío y se agregan las líneas nuevas del otro donde estaban. */
+function mergeText(b, l, r) {
+  const B = String(b || '').split('\n'), L = l.split('\n'), R = r.split('\n'), inB = new Set(B), have = new Set(L);
+  let at = -1;
+  R.forEach(line => { const i = L.indexOf(line, at + 1); if (i >= 0) { at = i; return; } if (!line.trim() || inB.has(line) || have.has(line)) return; L.splice(++at, 0, line); have.add(line); });
+  // Las líneas que el otro quitó y yo no toqué también se quitan.
+  const inR = new Set(R), gone = new Set(B.filter(x => x.trim() && !inR.has(x)));
+  return L.filter(x => !gone.has(x)).join('\n');
+}
 function merge3(b, l, r, key) {
   if (same(l, r)) return l;
   if (same(l, b)) return r;
@@ -4240,12 +4295,14 @@ function merge3(b, l, r, key) {
     for (const k of new Set([...Object.keys(r), ...Object.keys(l)])) { const v = merge3(b && b[k], l[k], r[k], k); if (v !== undefined) out[k] = v; }
     return out;
   }
-  return l;   // conflicto en un valor simple: gana lo mío
+  if (typeof l === 'string' && typeof r === 'string' && ['notes', 'sit', 'next'].includes(key)) return mergeText(b, l, r);
+  if (CONFLICT_K[key] && b != null) SH.conflicts.push(CONFLICT_K[key]);
+  return l;   // conflicto en un valor simple: gana lo mío; lo del otro queda en «Versiones»
 }
-function pristine() { const d = defaults(); return { T: {}, gone: {}, log: [], folders: d.folders, archive: [], templates: d.templates, clientCfg: {}, viewAll: null, statusManual: [], clientStatuses: [], planTemplate: d.planTemplate, clientUpdates: [], adminAudit: [], customTicketStatuses: [], slackNoTicket: [], slackSpaces: {}, globalPlan: [], kpiCatalog: d.kpiCatalog, kpiMeasurements: [], kpiSnapshots: [] }; }
+function pristine() { const d = defaults(); return { T: {}, gone: {}, log: [], folders: d.folders, archive: [], templates: d.templates, clientCfg: {}, viewAll: null, statusManual: [], clientStatuses: [], planTemplate: d.planTemplate, clientUpdates: [], adminAudit: [], customTicketStatuses: [], slackNoTicket: [], slackSpaces: {}, globalPlan: [], kpiCatalog: d.kpiCatalog, kpiMeasurements: [], kpiSnapshots: [], kpiItems: [] }; }
 function extractShared() {
   const T = {};
-  for (const [id, t] of Object.entries(S.tickets)) { const o = {}; SH_T.forEach(k => { if (t[k] !== undefined) o[k] = t[k]; }); T[id] = o; }
+  for (const [id, t] of Object.entries(S.tickets)) { const o = {}; if (isAdmin() && !isSlackOnlyRecord(t)) t.kf = kfOf(t); SH_T.forEach(k => { if (t[k] !== undefined) o[k] = t[k]; }); T[id] = o; }
   const d = { T, gone: S.gone || {}, log: S.log || [] };
   SH_TOP.forEach(k => d[k] = S[k]);
   return JSON.parse(JSON.stringify(d));
@@ -4311,7 +4368,9 @@ async function syncShared(manual, module = moduleForRoute(), forceSlack = false)
   let applied = false, committed = false;
   try {
     let remote = null;
-    for (let tries = 0; tries < 4; tries++) {
+    for (let tries = 0; tries < 8; tries++) {
+      if (tries) await sleep(Math.random() * 250 * tries);
+      SH.conflicts = [];
       const base = SH.base ? SH.base.data : pristine();
       if (SH.base) logChanges(base);
       const local = extractShared();
@@ -4347,25 +4406,28 @@ async function syncShared(manual, module = moduleForRoute(), forceSlack = false)
       if (hyd || !same(merged, local)) { applyShared(merged); applied = true; }
       if (!isAdmin()) { for (const t of Object.values(S.tickets)) { delete t.ai; delete t.triage; if (t.tech && t.tech.src === 'ia') delete t.tech; } UI.dailyText = ''; UI.techRes = {}; UI.extra = {}; C.owedAI = {}; C.aiUse = null; }
       const needPush = canEditModule(module) && !same(merged, remote.data || {});
-      if (!needPush) { saveBase(remote.rev, merged); committed = true; break; }
+      if (!needPush) { setPending(false); saveBase(remote.rev, merged); committed = true; break; }
       try {
         const r = await api('/state', { method: 'PUT', headers: { 'content-type': 'application/json', 'x-pm-module': module }, body: JSON.stringify({ base: remote.rev, data: merged }) });
-        saveBase(r.rev, merged); SH.at = r.at || Date.now(); SH.by = meName(); committed = true;
+        saveBase(r.rev, merged); setPending(false); SH.at = r.at || Date.now();
+        if (SH.conflicts.length) toast(`Alguien más cambió ${[...new Set(SH.conflicts)].join(', ')} al mismo tiempo. Quedó tu versión; la anterior está en Historial, «Versiones».`, 'err'); SH.by = meName(); committed = true;
         break;
       } catch (e) {
         if (e.status === 409 && e.body && e.body.doc) { remote = { rev: e.body.rev, data: e.body.doc.data }; continue; }
         throw e;
       }
     }
-    if (!committed) throw new Error('El estado cambió varias veces mientras se guardaba. Pulsa «Sincronizar ahora» para reintentar; no se confirmó el último guardado.');
+    if (!committed) throw new Error('El estado cambió varias veces mientras se guardaba. Se reintentará solo en unos segundos.');
     SH.err = ''; SH.last = Date.now();
     if (manual) toast('Datos sincronizados con el equipo');
   } catch (e) {
     SH.err = e.message;
-    if (!isAdmin()) {
+    // Una caída temporal no debe vaciar la pantalla: solo se retira el acceso si el servidor lo niega.
+    if (!isAdmin() && (e.status === 401 || e.status === 403)) {
       C.allowedTicketIds = [];
       C.allowedSlackChannelIds = [];
     }
+    if (isPending() && e.status !== 401 && e.status !== 403) SH.retry = setTimeout(() => kvSoon(module, 500), 8000);
     if (manual) toast('Sincronización: ' + e.message, 'err');
   }
   finally {
@@ -4382,7 +4444,7 @@ async function syncShared(manual, module = moduleForRoute(), forceSlack = false)
 }
 function saveBase(rev, data) { SH.rev = rev; SH.base = { rev, data: JSON.parse(JSON.stringify(data)) }; try { localStorage.setItem(BASE_K, JSON.stringify(SH.base)); } catch (e) { /* sin espacio: la próxima vez se vuelve a unir todo */ } }
 try { const b = JSON.parse(localStorage.getItem(BASE_K)); if (b && b.data) { SH.base = b; SH.rev = b.rev || 0; } } catch (e) { }
-function kvSoon(module = moduleForRoute(), delay = 12000) { if (!canSyncShared() || !configured() || SH.quiet) return; clearTimeout(SH.timer); SH.timer = setTimeout(() => { if (SH.busy) { SH.dirty = true; return; } syncShared(false, module); }, Math.max(500, Number(delay) || 12000)); }
+function kvSoon(module = moduleForRoute(), delay = 12000) { if (!canSyncShared() || !configured() || SH.quiet) return; clearTimeout(SH.timer); SH.timer = setTimeout(() => { if (SH.busy) { SH.dirty = true; return; } syncShared(false, module); }, Math.max(300, Number(delay) || 1500)); }
 
 /* ---------- responsables y faltantes ---------- */
 const agentName = t => { const a = C.users[t.assigneeId]; return a ? a.name : ''; };
@@ -4757,7 +4819,7 @@ async function loadAiModels(quiet) {
     if (selected && available.length && !available.includes(selected)) {
       toast(`El modelo guardado ${selected} no aparece entre los modelos disponibles para esta llave. No lo cambié automáticamente; selecciona uno de la lista.`, 'err');
     } else if (!quiet) toast(`Modelos: ${C.aiModels.gemini.length} Gemini · ${C.aiModels.groq.length} Groq`);
-  } catch (e) { if (!quiet) toast(e.status === 404 ? 'Tu Worker es antiguo: sube el worker.js v5.10.9 para listar modelos.' : e.message, 'err'); }
+  } catch (e) { if (!quiet) toast(e.status === 404 ? 'Tu Worker es antiguo: sube el worker.js de esta versión.' : e.message, 'err'); }
 }
 function aiPickerHTML() {
   if (!configured() || !canAI(moduleForRoute()) || (C.health && !C.health.ai)) return '';
@@ -4769,7 +4831,7 @@ function aiPickerHTML() {
   const add = (p, arr, nm) => { if (!arr || !arr.length) return; opts += `<optgroup label="${nm}">` + o(p + '|', nm + ' · automático') + arr.map(m => o(p + '|' + m, m)).join('') + '</optgroup>'; has.add(p + '|'); arr.forEach(m => has.add(p + '|' + m)); };
   if (M) { add('gemini', M.gemini, 'Gemini'); add('groq', M.groq, 'Groq'); }
   if (!has.has(cur)) opts += o(cur, (cur.replace('|', ' · ') || cur) + (M ? ' · no aparece en la lista actual' : ' · lista pendiente'));
-  return `<label class="aipick" title="Modelo de IA. Un modelo seleccionado se respeta exactamente; Automático puede usar un modelo de respaldo.">${ic('spark', 13)}<select data-ch="aiQuick">${opts}</select>${M ? '' : `<button class="btn sm" data-act="aiModels" title="Cargar modelos disponibles">${ic('refresh', 12)}</button>`}</label>`;
+  return `<label class="aipick" title="Modelo de IA preferido. Si no responde, contesta otro proveedor.">${ic('spark', 13)}<select data-ch="aiQuick">${opts}</select>${M ? '' : `<button class="btn sm" data-act="aiModels" title="Cargar modelos disponibles">${ic('refresh', 12)}</button>`}</label>`;
 }
 
 /* =====================================================================
@@ -4807,12 +4869,13 @@ const ACT = {
     UI.loginMsg = ''; render(); startTimers();
     const verified = await loadMe({ defer: true });
     if (!verified) { logout('No se pudo verificar tu cuenta con el servidor. Inicia sesión nuevamente.'); return; }
+    if (C.me.mustChange) return render();
     await loadHealth(); loadAiModels(true);
     if (canSyncShared()) await syncShared();
     purgeForbidden(); softRender();
     startTimers(); await syncAll(true);
   },
-  logout: () => { if (confirm('¿Cerrar sesión? Se borra de este navegador la caché de mensajes; tus pendientes y notas se conservan.')) logout('Sesión cerrada.'); },
+  logout: () => { if (confirm('¿Cerrar sesión? Tus datos quedan en el servidor y se borran de este navegador.')) logoutClean(); },
   nav: d => go(d.v, d.id),
   bell: () => { UI.bell = !UI.bell; render(); },
   alertGo: d => { const a = S.notifications.find(x => x.id === d.aid); if (a) a.read = true; save(); UI.bell = false; d.id && S.tickets[d.id] ? go('ticket', d.id) : go(a && a.kind === 'cal' ? 'cal' : 'daily'); },
@@ -4996,17 +5059,17 @@ const ACT = {
     const permissions = clonePerms(d.permissions || pf.permissions);
     if (baseRole === 'lector') Object.values(permissions.modules || {}).forEach(x => x.edit = false);
     try {
-      await api('/users', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user: u, password: pass, displayName: d.displayName || '', role: baseRole === 'admin' ? 'editor' : baseRole, roleName: roleNameValue, profile: d.profile, clients, ai: false, permissions: { ...permissions, ai: { enabled: false, modules: [] } }, slackUserId: d.slackUserId || '', email: d.email || '' }) });
+      await api('/users', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user: u, password: pass, displayName: d.displayName || '', role: baseRole === 'admin' ? 'editor' : baseRole, roleName: roleNameValue, profile: d.profile, clients, ai: false, permissions: { ...permissions, ai: { enabled: false, modules: [] } }, slackUserId: d.slackUserId || '', email: d.email || '', areas: d.areas || [], inboxScope: d.inboxScope || inboxDefault(d.profile) }) });
       auditAdmin('Creó usuario',`${u} · ${roleNameValue} · ${clients.join(', ')}`); save(); UI.um.cred = { user: u, pass, role: baseRole, roleName: roleNameValue, clients };
       UI.um.draft = { user: '', displayName: '', email: '', profile: 'pm', clients: [], role: 'editor', roleName: 'Project Manager', permissions: profDef('pm').permissions, allClients: false, slackUserId: '' };
       UI.um.createOpen = false;
-      await loadUsers(); render(); toast('Usuario creado. La contraseña quedó bajo control del administrador.');
+      await loadUsers(); render(); toast('Usuario creado. Entrégale la clave temporal.');
     } catch (e) { toast(e.message, 'err'); }
   },
   userAccess: d => {
     const u = UI.um.users.find(x => x.user === d.u); if (!u) return;
     const profile = profileOf(u.role, u.clients, u.profile);
-    UI.um.edit = { user: u.user, displayName: u.displayName || '', profile, role: u.role, roleName: u.roleName || profDef(profile).roleName, clients: u.clients === '*' ? [] : (Array.isArray(u.clients) ? u.clients.slice() : []), permissions: clonePerms(u.permissions || profDef(profile).permissions), slackUserId: u.slackUserId || '', email: u.email || '' };
+    UI.um.edit = { user: u.user, displayName: u.displayName || '', profile, role: u.role, roleName: u.roleName || profDef(profile).roleName, clients: u.clients === '*' ? [] : (Array.isArray(u.clients) ? u.clients.slice() : []), permissions: clonePerms(u.permissions || profDef(profile).permissions), slackUserId: u.slackUserId || '', email: u.email || '', areas: (u.areas || []).slice(), inboxScope: u.inboxScope || '' };
     accessModal();
   },
   userAccessSave: async () => {
@@ -5018,7 +5081,7 @@ const ACT = {
     const permissions = clonePerms(e.permissions || pf.permissions);
     if (baseRole === 'lector') Object.values(permissions.modules || {}).forEach(x => x.edit = false);
     try {
-      await api('/users', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user: e.user, displayName: e.displayName || '', role: baseRole === 'admin' ? 'editor' : baseRole, roleName: roleNameValue, profile: e.profile, clients: e.clients, ai: false, permissions: { ...permissions, ai: { enabled: false, modules: [] } }, slackUserId: e.slackUserId || '', email: e.email || '' }) });
+      await api('/users', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user: e.user, displayName: e.displayName || '', role: baseRole === 'admin' ? 'editor' : baseRole, roleName: roleNameValue, profile: e.profile, clients: e.clients, ai: false, permissions: { ...permissions, ai: { enabled: false, modules: [] } }, slackUserId: e.slackUserId || '', email: e.email || '', areas: e.areas || [], inboxScope: e.inboxScope || inboxDefault(e.profile) }) });
       auditAdmin('Actualizó permisos de usuario',`${e.user} · ${roleNameValue} · ${e.clients.join(', ')}`); closeModal(); save(); await loadUsers(); toast('Permisos actualizados');
     } catch (er) { toast(er.message, 'err'); }
   },
@@ -5028,7 +5091,7 @@ const ACT = {
     UI.um.resetTarget = x.user;
     openModal(`<div class="row sp"><div><h2>Generar nueva contraseña</h2><p class="muted sm">Cuenta: <b>${esc(x.displayName||prettyUser(x.user))}</b> · Usuario: ${esc(x.user)}</p></div><button class="btn" data-act="closeModal">Cerrar</button></div>
       <div class="notice-manual-ai">Se creará una clave aleatoria segura de 20 caracteres. La contraseña actual dejará de funcionar y la nueva se mostrará solo a ti al terminar.</div>
-      <p class="muted sm">Los integrantes no pueden cambiar su contraseña. Solo el administrador principal puede generar otra.</p>
+      <p class="muted sm">Al entrar, PM Hub le pedirá crear una contraseña propia que tú no verás.</p>
       <div class="row sp" style="margin-top:14px"><button class="btn" data-act="closeModal">Cancelar</button><button class="btn pri" data-act="userPasswordSave">Generar y mostrar contraseña</button></div>`);
   },
   userPasswordSave: async () => {
@@ -5054,7 +5117,7 @@ const ACT = {
     try { await api('/users/delete', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user: d.u }) }); auditAdmin('Desactivó usuario',d.u); save(); await loadUsers(); toast('Usuario desactivado'); }
     catch (e) { toast(e.message, 'err'); }
   },
-  copyCred: () => { const c = UI.um.cred; if (c) copy(`Hola, estos son tus datos de acceso a PM Hub.\nURL: ${location.origin}${location.pathname}\nUsuario: ${c.user}\nContraseña: ${c.pass}\nRol: ${c.roleName || ROLE_LABEL[c.role]}\nAcceso: ${scopeTxt(c.clients)}\nTe recomiendo guardarla en tu gestor de contraseñas.`); },
+  copyCred: () => { const c = UI.um.cred; if (c) copy(`Hola, estos son tus datos de acceso a PM Hub.\nURL: ${location.origin}${location.pathname}\nUsuario: ${c.user}\nContraseña: ${c.pass}\nRol: ${c.roleName || ROLE_LABEL[c.role]}\nAcceso: ${scopeTxt(c.clients)}\nLa clave es temporal: al entrar crearás la tuya.`); },
   /* v2.0 · IA bajo demanda, responsable técnico, firmas */
   noop: () => { },
   aiMenu: () => {
@@ -5303,16 +5366,16 @@ const CH = {
   aiMenuAct: el => { UI.aiMenu.acts[el.dataset.k] = el.checked; openAiMenu(); },
   aiMenuScope: el => { UI.aiMenu.scope = el.value; openAiMenu(); },
   umDraft: el => {
-    const d = UI.um.draft; d[el.dataset.k] = el.type === 'checkbox' ? el.checked : el.value;
-    if (el.dataset.k === 'profile') { const p = profDef(d.profile); d.role = p.role; d.roleName = p.roleName; d.permissions = clonePerms(p.permissions); d.allClients = p.all !== false; if (!d.allClients) d.clients = []; render(); }
+    const d = UI.um.draft; d[el.dataset.k] = el.type === 'checkbox' ? el.checked : el.dataset.k === 'areas' ? el.value.split(',').map(x => x.trim()).filter(Boolean) : el.value;
+    if (el.dataset.k === 'profile') { d.inboxScope = ''; const p = profDef(d.profile); d.role = p.role; d.roleName = p.roleName; d.permissions = clonePerms(p.permissions); d.allClients = p.all !== false; if (!d.allClients) d.clients = []; render(); }
     if (el.dataset.k === 'baseRole') { d.role = el.value; if (d.role === 'lector') Object.values(d.permissions.modules || {}).forEach(x => x.edit = false); render(); }
   },
   umPerm: el => { updatePermissionDraft(UI.um.draft, el.dataset.module, el.dataset.perm, el.checked); render(); },
   umAll: el => { UI.um.draft.allClients = el.checked; if (el.checked) UI.um.draft.clients = []; render(); },
   umClient: el => { const d = UI.um.draft; d.clients = el.checked ? [...d.clients, el.dataset.c] : d.clients.filter(x => x !== el.dataset.c); },
   umEdit: el => {
-    const e = UI.um.edit; e[el.dataset.k] = el.type === 'checkbox' ? el.checked : el.value;
-    if (el.dataset.k === 'profile') { const p = profDef(e.profile); e.role = p.role; e.roleName = p.roleName; e.permissions = clonePerms(p.permissions); e.clients = p.all ? '*' : []; accessModal(); }
+    const e = UI.um.edit; e[el.dataset.k] = el.type === 'checkbox' ? el.checked : el.dataset.k === 'areas' ? el.value.split(',').map(x => x.trim()).filter(Boolean) : el.value;
+    if (el.dataset.k === 'profile') { e.inboxScope = ''; const p = profDef(e.profile); e.role = p.role; e.roleName = p.roleName; e.permissions = clonePerms(p.permissions); e.clients = p.all ? '*' : []; accessModal(); }
     if (el.dataset.k === 'baseRole') { e.role = el.value; if (e.role === 'lector') Object.values(e.permissions.modules || {}).forEach(x => x.edit = false); accessModal(); }
   },
   umEditPerm: el => { updatePermissionDraft(UI.um.edit, el.dataset.module, el.dataset.perm, el.checked); accessModal(); },
@@ -5745,15 +5808,15 @@ Object.assign(ACT, {
     list.forEach((x,n)=>{x.order=n+1;x.updatedBy=meName();x.updatedAt=Date.now();});
     S.globalPlan=list;save(900);render();
   },
-  kpiTab: d => { UI.kpiTab=['dashboard','catalog','gantt'].includes(d.tab)?d.tab:'dashboard';render(); },
+  kpiTab: d => { UI.kpiTab=['tickets','history','dashboard','catalog','gantt'].includes(d.tab)?d.tab:'tickets';if(d.tab==='history')UI.kf.hist=null;render(); },
   kpiGanttConfig: () => { UI.kpiTab='gantt'; go('kpis'); },
   kpiAdd: () => kpiEditModal(),
-  kpiEdit: d => kpiEditModal(d.id),
+  kpiEdit: d => (S.kpiCatalog||[]).some(k=>k.id===d.id&&k.source==='facts') ? ACT.kfEdit(d) : kpiEditModal(d.id),
   kpiDelete: d => {
     if(!isAdmin())return;
     const k=(S.kpiCatalog||[]).find(x=>x.id===d.id);if(!k)return;
-    if(!confirm(`¿Eliminar el KPI «${k.name}» y sus mediciones?`))return;
-    S.kpiCatalog=S.kpiCatalog.filter(x=>x.id!==d.id);S.kpiMeasurements=(S.kpiMeasurements||[]).filter(x=>x.kpiId!==d.id);S.kpiSnapshots=(S.kpiSnapshots||[]).filter(x=>x.kpiId!==d.id);auditAdmin('Eliminó KPI',k.name);save(900);render();
+    if(!confirm(`¿Archivar el KPI «${k.name}»? Deja de mostrarse, pero conserva sus mediciones y cierres.`))return;
+    k.archived=true;k.active=false;k.updatedAt=Date.now();k.updatedBy=meName();auditAdmin('Archivó KPI',k.name);save(500);render();
   },
   kpiMeasure: d => { if(!canEditModule('kpis'))return;kpiMeasureModal(d.id); },
   kpiDetail: d => kpiDetailModal(d.id, d.period || UI.kpiPeriod, d.client || UI.kpiClient || '*'),
@@ -5950,20 +6013,426 @@ document.addEventListener('focusout', () => setTimeout(() => {
   if (!(a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) && !$('#modal').innerHTML) render();
 }, 200));
 window.addEventListener('pagehide', flushSave);
-window.addEventListener('beforeunload', e => { flushSave(); if (REC.on) { e.preventDefault(); e.returnValue = ''; } });
+window.addEventListener('beforeunload', e => { flushSave(); if (REC.on || (session() && isPending() && navigator.onLine)) { e.preventDefault(); e.returnValue = ''; } });
+
+/* =====================================================================
+   v6 — KPIs persistentes, mesa de ayuda, modo Admin y versiones
+   ===================================================================== */
+const hasDb = () => !!(C.health && C.health.db);
+const post = (path, body) => api(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}) });
+const ymNow = () => isoDay(new Date()).slice(0, 7);
+const ymAdd = (ym, n) => { const [y, m] = ym.split('-').map(Number), d = new Date(y, m - 1 + n, 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; };
+const ymEnd = ym => { const [y, m] = ym.split('-').map(Number); return isoDay(new Date(y, m, 0)); };
+const ymSpan = (a, b) => { const [y1, m1] = a.split('-').map(Number), [y2, m2] = b.split('-').map(Number); return (y2 - y1) * 12 + m2 - m1 + 1; };
+const ymLabel = ym => { const [y, m] = String(ym).split('-').map(Number); return new Date(y, m - 1, 1).toLocaleDateString('es-PE', { month: 'short', year: '2-digit' }).replace('.', ''); };
+const setSession = patch => { const s = session(); if (!s) return; Object.assign(s, patch); localStorage.setItem(SESS, JSON.stringify(s)); };
+const needDbHTML = what => `<div class="notice-manual-ai"><b>${esc(what)} necesita Supabase.</b> Falta configurar SUPABASE_URL y SUPABASE_KEY en el Worker (paso 1 de la guía). El resto de la web sigue funcionando.</div>`;
+
+/* ---------- modo Admin ---------- */
+const adminMode = () => isOwner() && C.me.mode === 'admin' && Number(C.me.adminUntil) > Date.now();
+function modePill() {
+  if (!isOwner()) return '';
+  const on = adminMode();
+  return `<button class="mode-pill ${on ? 'on' : ''}" data-act="${on ? 'adminOff' : 'adminOn'}" title="${on ? 'Volver a modo PM' : 'Pide tu contraseña y habilita cuentas, permisos, auditoría y correo'}">${ic(on ? 'shield' : 'user', 13)} ${on ? `Modo Admin · ${Math.max(1, Math.ceil((C.me.adminUntil - Date.now()) / 60000))} min` : 'Modo PM'}</button>`;
+}
+function adminLockHTML(what) {
+  return `<div class="card admin-lock"><div class="access-icon">${ic('shield', 26)}</div><h3>${esc(what)} requiere el modo Admin</h3><p class="muted">Trabajas como PM. Las tareas que afectan a cuentas, permisos y registros se habilitan por un tiempo corto con tu contraseña.</p><button class="btn pri" data-act="adminOn">Activar modo Admin</button></div>`;
+}
+function elevateModal() {
+  openModal(`<h2>Activar modo Admin</h2><p class="muted sm">Escribe tu contraseña. El modo se apaga solo y la activación queda en la auditoría.</p>
+    <label class="lb">Contraseña<input type="password" id="el_pass" autocomplete="current-password"></label><div id="el_err"></div>
+    <div class="row sp" style="margin-top:14px"><button class="btn" data-act="closeModal">Cancelar</button><button class="btn pri" data-act="adminConfirm">Activar</button></div>`);
+  setTimeout(() => $('#el_pass')?.focus(), 60);
+}
+function passwordHTML(forced) {
+  return `<h1 style="font-size:20px">${forced ? 'Crea tu contraseña' : 'Cambiar contraseña'}</h1><p class="muted sm">${forced ? 'La clave que recibiste es temporal. ' : ''}Usa 12 caracteres o más. Al guardarla se cierran tus sesiones en otros equipos.</p>
+    <label class="lb">Contraseña actual<input type="password" id="pw_cur" autocomplete="current-password"></label>
+    <label class="lb">Nueva contraseña<input type="password" id="pw_new" autocomplete="new-password"></label>
+    <label class="lb">Repite la nueva contraseña<input type="password" id="pw_rep" autocomplete="new-password"></label><div id="pw_err"></div>
+    <div class="row sp" style="margin-top:14px"><button class="btn" data-act="${forced ? 'logout' : 'closeModal'}">${forced ? 'Salir' : 'Cancelar'}</button><button class="btn pri" data-act="pwSave">Guardar contraseña</button></div>`;
+}
+
+/* ---------- fichas de medición que sobreviven al ticket ---------- */
+function kfOf(t) {
+  const old = t.kf || {}, rep = t.rep || {}, dv = deliveryOf(t), est = parseFloat(repHoursEst(t));
+  const used = (Array.isArray(rep.timeEntries) ? rep.timeEntries : []).reduce((a, x) => a + (Number(x.hours) || 0), 0) + Object.values(rep.hours || {}).reduce((a, x) => a + (Number(x) || 0), 0);
+  return { due: (dv && String(dv.date || '').slice(0, 10)) || old.due || '', hest: Number.isFinite(est) ? est : (old.hest ?? null), huse: used ? Math.round(used * 100) / 100 : (old.huse ?? null), who: techOf(t).name || agentName(t) || old.who || '', area: rep.area || old.area || '' };
+}
+/* Antes de quitar un ticket se guardan sus actividades ya medidas: los KPIs del Gantt no cambian al limpiar. */
+function keepKpiItems(t) {
+  const id = String(t.id), rows = ticketItems(t, true).map(x => ({
+    id: `${id}::${x.id}`, ticketId: id, client: t.client || '', project: t.subject || '', title: String(x.title || '').slice(0, 160), kind: x.kind || 'tarea',
+    start: String(x.start || '').slice(0, 10), end: String(x.end || '').slice(0, 10), who: x.who || '', area: x.area || '', done: !!x.done, doneAt: x.doneAt || 0, status: x.status || ''
+  }));
+  rows.push({ id: `${id}::_`, ticketId: id, client: t.client || '', project: t.subject || '', title: t.subject || '', kind: '_ticket', who: agentName(t) || '', created: t.createdAt || '', closed: t.closedAt || Date.now() });
+  S.kpiItems = (S.kpiItems || []).filter(x => x.ticketId !== id).concat(rows);
+}
+const keptItems = () => (S.kpiItems || []).filter(x => !S.tickets[x.ticketId]);
+const kpiGanttItems = () => globalGanttItems().concat(keptItems().filter(x => x.kind !== '_ticket').map(x => ({ ...x, recordId: x.ticketId, sourceLabel: 'Ticket cerrado' })));
+const kpiClosedTickets = () => Object.values(S.tickets || {}).concat(keptItems().filter(x => x.kind === '_ticket').map(x => ({ id: x.ticketId, subject: x.title, client: x.client, createdAt: x.created, closedAt: x.closed, _who: x.who })));
+
+/* ---------- KPIs de tickets ---------- */
+const KF_LBL = { client: 'cliente', type: 'tipo', area: 'área', assignee: 'responsable', status: 'estado', priority: 'prioridad', source: 'origen', subject: 'asunto', is_open: 'abierto', on_time: 'cerrado a tiempo', overdue: 'vencido', reopened: 'reabierto', has_assignee: 'con responsable', has_due: 'con fecha comprometida', resolution_hours: 'horas hasta el cierre', resolution_days: 'días hasta el cierre', first_reply_hours: 'horas hasta la primera respuesta', age_days: 'días de antigüedad', late_days: 'días de retraso', reopens: 'reaperturas', hours_est: 'horas estimadas', hours_used: 'horas usadas', month: 'mes', week: 'semana', day: 'día' };
+const KF_METRIC = { count: 'Cantidad de tickets', pct: 'Porcentaje de tickets', sum: 'Suma de', avg: 'Promedio de', median: 'Mediana de', p90: 'Percentil 90 de' };
+const KF_DATE = { created: 'creados en el periodo', resolved: 'cerrados en el periodo', due: 'con vencimiento en el periodo', backlog: 'pendientes al final del periodo' };
+const KF_GROUPS = [['', 'Según el KPI'], ['none', 'Sin agrupar'], ['month', 'Mes'], ['week', 'Semana'], ['client', 'Cliente'], ['type', 'Tipo'], ['area', 'Área'], ['assignee', 'Responsable'], ['priority', 'Prioridad'], ['status', 'Estado'], ['source', 'Origen']];
+UI.kf = { from: ymAdd(ymNow(), -5), to: ymNow(), client: '', type: '', area: '', assignee: '', group: '', res: {}, key: '', loading: false, dims: null, err: '', ask: '', draft: null, busy: '', hist: null, fill: '' };
+const kfList = () => (S.kpiCatalog || []).filter(k => k.source === 'facts' && k.active !== false && !k.archived);
+function kfCond(c) {
+  const f = KF_LBL[c.f] || c.f;
+  if (typeof c.v === 'boolean') return c.v ? f : `no ${f}`;
+  const v = Array.isArray(c.v) ? c.v.join(', ') : c.v;
+  return `${f} ${({ in: 'es', eq: 'es', nin: 'no es', neq: 'no es', contains: 'contiene', lt: '<', lte: '≤', gt: '>', gte: '≥' })[c.op] || c.op} ${v}`;
+}
+function kfExplain(s) {
+  return `${KF_METRIC[s.metric]}${s.measure ? ' ' + KF_LBL[s.measure] : ''}${s.metric === 'pct' ? ' que cumplen: ' + s.cond.map(kfCond).join(' y ') : ''}, sobre tickets ${KF_DATE[s.date]}${s.filters.length ? ', solo si ' + s.filters.map(kfCond).join(' y ') : ''}${s.group && s.group !== 'none' ? `, por ${KF_LBL[s.group]}` : ''}.`;
+}
+function kfJob(k, over = {}) {
+  const f = UI.kf, from = over.from || f.from, to = over.to || f.to, extra = ['type', 'area', 'assignee'].filter(x => f[x]).map(x => ({ f: x, op: 'in', v: [f[x]] }));
+  const own = k.spec.group && k.spec.group !== 'none' ? k.spec.group : (ymSpan(from, to) > 1 && k.spec.date !== 'backlog' ? 'month' : 'none');
+  return { spec: { ...k.spec, group: over.group || f.group || own }, from: from + '-01', to: ymEnd(to), client: f.client, extra, rows: !!over.rows };
+}
+async function kfLoad(force) {
+  const f = UI.kf, list = kfList(), key = JSON.stringify([f.from, f.to, f.client, f.type, f.area, f.assignee, f.group, list.map(k => [k.id, k.spec])]);
+  if (!hasDb() || f.loading || (!force && f.key === key)) return;
+  f.key = key; f.loading = true; f.err = '';
+  const n = ymSpan(f.from, f.to), prev = { from: ymAdd(f.from, -n), to: ymAdd(f.from, -1), group: 'none' };
+  try {
+    if (!f.dims || force) f.dims = await api('/kpi/dims');
+    const jobs = list.flatMap(k => [kfJob(k), kfJob(k, prev)]), out = [];
+    for (let i = 0; i < jobs.length; i += 24) out.push(...(await post('/kpi/run', { jobs: jobs.slice(i, i + 24) })).results);
+    if (f.key === key) { f.res = {}; list.forEach((k, i) => f.res[k.id] = { cur: out[i * 2], prev: out[i * 2 + 1], group: jobs[i * 2].spec.group }); }
+  } catch (e) { f.err = e.message; }
+  f.loading = false;
+  if (UI.route.v === 'kpis') { softRender(); if (f.key !== key) kfLoad(); }
+}
+/* Un solo color: la magnitud la da la longitud. La meta es una línea neutra. */
+function kfChart(res, k, group) {
+  const g = (res.groups || []).filter(x => x.v !== null), time = ['month', 'week', 'day'].includes(group);
+  if (!g.length || group === 'none') return '';
+  const lab = x => group === 'month' ? ymLabel(x.k) : time ? x.k.slice(5) : x.k, tip = x => esc(`${lab(x)}: ${kpiFmt(x.v, k.unit)} · ${x.n} ticket(s)`), target = k.target;
+  if (!time) {
+    const top = g.slice(0, 8), max = Math.max(...top.map(x => Number(x.v)), 0) || 1;
+    return `<div class="kf-bars">${top.map(x => `<div class="kf-bar" data-tip="${tip(x)}"><span class="kf-l">${esc(lab(x))}</span><span class="kf-t"><i style="width:${Math.max(0, Number(x.v) / max * 100).toFixed(1)}%"></i></span><b>${kpiFmt(x.v, k.unit)}</b></div>`).join('')}${g.length > 8 ? `<small class="muted">y ${g.length - 8} más en «Ver detalle»</small>` : ''}</div>`;
+  }
+  const W = 320, H = 118, L = 6, R = 34, T = 12, B = 20, max = Math.max(...g.map(x => Number(x.v)), target ?? 0, k.unit === '%' ? 100 : 0) || 1;
+  const x = i => g.length === 1 ? (W - R + L) / 2 : L + i * (W - L - R) / (g.length - 1), y = v => T + (H - T - B) * (1 - v / max), last = g[g.length - 1], step = Math.ceil(g.length / 6);
+  const ly = y(Number(last.v)), ty = target == null ? null : y(target);
+  return `<svg class="kf-line" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(k.name)}: ${g.map(tip).join('; ')}"><line x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}" class="ax"/>
+    ${ty == null ? '' : `<line x1="${L}" x2="${W - R}" y1="${ty}" y2="${ty}" class="goal"/>${Math.abs(ty - ly) > 11 ? `<text x="${W - R + 5}" y="${ty + 3}">meta</text>` : ''}`}
+    <polyline points="${g.map((p, i) => `${x(i).toFixed(1)},${y(Number(p.v)).toFixed(1)}`).join(' ')}"/>
+    ${g.map((p, i) => `<circle cx="${x(i).toFixed(1)}" cy="${y(Number(p.v)).toFixed(1)}" r="4"/>${i % step === 0 || i === g.length - 1 && i % step > step / 2 ? `<text x="${x(i).toFixed(1)}" y="${H - 5}" text-anchor="${g.length > 1 && i === 0 ? 'start' : 'middle'}">${esc(lab(p))}</text>` : ''}<rect x="${(x(i) - 14).toFixed(1)}" y="0" width="28" height="${H}" data-tip="${tip(p)}"/>`).join('')}
+    <text x="${W - R + 5}" y="${ly + 3}" class="val">${kpiFmt(last.v, k.unit).replace(/ (días|h)$/, '')}</text></svg>`;
+}
+function kfBody(k, r) {
+  if (!r || !r.cur) return '<div class="kpi-value">…</div>';
+  if (r.cur.error) return `<div class="login-err">${esc(r.cur.error)}</div>`;
+  const v = r.cur.value, p = r.prev && r.prev.value, d = v != null && p != null ? Math.round((v - p) * 10) / 10 : null;
+  return `<div class="kpi-value">${kpiFmt(v, k.unit)}</div><div class="kpi-target">${k.target == null ? 'Sin meta' : `Meta: ${k.direction === 'max' ? 'hasta' : 'desde'} ${kpiFmt(k.target, k.unit)}`} · ${r.cur.n} ticket(s)${d === null ? '' : ` · ${d > 0 ? '+' : ''}${d}${k.unit === '%' ? ' pts' : ''} frente al periodo anterior`}</div>
+    ${v === null ? `<p>No hay tickets con el dato necesario en este periodo.${k.spec.cond && k.spec.cond.some(c => c.f === 'on_time') ? ' Este KPI necesita tickets con fecha de cierre comprometida.' : ''}</p>` : kfChart(r.cur, k, r.group)}`;
+}
+function kfCard(k) {
+  const r = UI.kf.res[k.id], st = kpiState(k, r && r.cur ? r.cur.value : null), cls = st === 'Cumple' ? 'good' : st === 'Fuera de meta' ? 'bad' : 'neutral';
+  return `<article class="kpi-card ${cls}"><div class="row sp"><span class="kpi-group">Tickets</span><span class="pill ${cls === 'good' ? 'p-green' : cls === 'bad' ? 'p-red' : 'p-grey'}">${st}</span></div><h3>${esc(k.name)}</h3>${kfBody(k, r)}
+    <div class="row wrap kpi-card-actions"><button class="btn sm" data-act="kfDetail" data-id="${esc(k.id)}">Ver detalle</button>${isAdmin() ? `<button class="btn sm" data-act="kfEdit" data-id="${esc(k.id)}">${ic('edit', 12)} Ajustar</button>` : ''}</div></article>`;
+}
+const kfOpts = (list, cur, all) => `<option value="">${all}</option>` + [...new Set([...(list || []), ...(cur ? [cur] : [])])].sort((a, b) => a.localeCompare(b, 'es')).map(x => `<option ${x === cur ? 'selected' : ''}>${esc(x)}</option>`).join('');
+function kfFilters() {
+  const f = UI.kf, d = f.dims || {}, sel = (k, list, all) => `<select data-ch="kfSet" data-k="${k}" aria-label="${all}">${kfOpts(list, f[k], all)}</select>`;
+  return `<div class="kf-filters"><label>Desde<input type="month" data-ch="kfSet" data-k="from" value="${f.from}"></label><label>Hasta<input type="month" data-ch="kfSet" data-k="to" value="${f.to}"></label>
+    ${sel('client', d.client, 'Todos los clientes')}${sel('type', d.type, 'Todos los tipos')}${sel('area', d.area, 'Todas las áreas')}${sel('assignee', d.assignee, 'Todos los responsables')}
+    <label>Agrupar por<select data-ch="kfSet" data-k="group">${KF_GROUPS.map(([v, l]) => `<option value="${v}" ${v === f.group ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>`;
+}
+function kfAskBox() {
+  const f = UI.kf;
+  return `<div class="card kf-ask"><h3>${ic('spark', 15)} Pide un KPI con tus palabras</h3>
+    <textarea id="kf_text" rows="2" maxlength="1500" data-ch="kfAskText" placeholder="Ej. Porcentaje de evolutivos cerrados a tiempo por cliente, meta 90 %">${esc(f.ask)}</textarea>
+    <div class="row wrap"><button class="btn pri" data-act="kfAsk" ${f.busy === 'ask' ? 'disabled' : ''}>${f.busy === 'ask' ? 'Preparando…' : 'Crear KPI'}</button><button class="btn" data-act="kfNew">Definirlo a mano</button><span class="muted sm">La IA solo escribe la definición. El cálculo lo hace la base de datos, así que consultarlo después no gasta IA.</span></div></div>`;
+}
+function kfTicketsView() {
+  if (!hasDb()) return needDbHTML('El registro histórico de KPIs');
+  const f = UI.kf, list = kfList(), d = f.dims;
+  setTimeout(kfLoad, 0);
+  return `${isAdmin() ? kfAskBox() : ''}${kfFilters()}${f.err ? `<div class="login-err">${esc(f.err)}</div>` : ''}
+    <div class="row sp wrap kf-base"><span class="muted sm">${d ? `${d.total} ticket(s) registrados para KPIs${d.desde ? `, desde ${ymLabel(d.desde.slice(0, 7))}` : ''}. Este registro no se borra al cerrar o limpiar tickets.` : 'Cargando…'}</span>${isAdmin() ? `<button class="btn sm" data-act="kfFill" ${f.fill ? 'disabled' : ''}>${ic('down', 13)} ${f.fill || 'Traer cerrados de Zendesk del periodo'}</button>` : ''}</div>
+    <div class="kpi-grid ${f.loading ? 'is-loading' : ''}">${list.map(kfCard).join('') || `<div class="empty">Todavía no hay KPIs de tickets. ${isAdmin() ? 'Escribe arriba el que necesitas.' : 'El PM responsable puede crearlos.'}</div>`}</div>`;
+}
+function kfDraftModal() {
+  const f = UI.kf, k = f.draft; if (!k) return;
+  const s = k.spec, opt = (list, cur) => list.map(([v, l]) => `<option value="${v}" ${v === (cur || '') ? 'selected' : ''}>${esc(l)}</option>`).join(''), num = ['sum', 'avg', 'median', 'p90'].includes(s.metric);
+  const cond = (name, title) => `<div class="kf-conds"><b class="sm">${title}</b>${(s[name] || []).map((c, i) => `<span class="ztag">${esc(kfCond(c))} <button class="ibtn" data-act="kfCondDel" data-n="${name}" data-i="${i}" aria-label="Quitar">${ic('x', 11)}</button></span>`).join('') || '<span class="muted sm">ninguno</span>'}
+    <div class="row wrap"><select id="kfc_${name}_f">${['on_time', 'overdue', 'is_open', 'reopened', 'has_assignee', 'has_due', 'client', 'type', 'area', 'assignee', 'priority', 'status', 'source', 'subject', 'resolution_days', 'resolution_hours', 'first_reply_hours', 'age_days', 'late_days', 'reopens', 'hours_est', 'hours_used'].map(x => `<option value="${x}">${KF_LBL[x]}</option>`).join('')}</select><select id="kfc_${name}_o"><option value="eq">es / sí</option><option value="neq">no es / no</option><option value="lte">≤</option><option value="gte">≥</option><option value="contains">contiene</option></select><input type="text" id="kfc_${name}_v" placeholder="valor (vacío si es sí/no)"><button class="btn sm" data-act="kfCondAdd" data-n="${name}">Agregar</button></div></div>`;
+  openModal(`<div class="row sp"><div><h2>${k.id ? 'Ajustar KPI' : 'Nuevo KPI'}</h2><p class="muted sm">${k.via === 'reglas' ? 'Definido sin IA porque no había cupo. Revisa que sea lo que pediste.' : k.via === 'ia' ? 'Definido por la IA. Revisa y guarda.' : 'Define qué se mide.'}</p></div><button class="btn" data-act="closeModal">Cerrar</button></div>
+    ${k.note ? `<div class="notice-manual-ai">${esc(k.note)}</div>` : ''}${(k.dropped || []).length ? `<div class="login-err">No se pudo usar: ${esc(k.dropped.join('; '))}</div>` : ''}
+    <div class="kf-explain">${esc(kfExplain(s))}</div><div class="kpi-card kf-prev">${kfBody(k, f.prevRes)}</div>
+    <label class="lb">Nombre<input type="text" data-ch="kfD" data-k="name" maxlength="100" value="${esc(k.name)}"></label>
+    <div class="kf-form"><label class="lb">Medida<select data-ch="kfS" data-k="metric">${opt(Object.entries(KF_METRIC), s.metric)}</select></label>
+      ${num ? `<label class="lb">Dato<select data-ch="kfS" data-k="measure">${opt(['resolution_days', 'resolution_hours', 'first_reply_hours', 'age_days', 'late_days', 'reopens', 'hours_est', 'hours_used'].map(x => [x, KF_LBL[x]]), s.measure)}</select></label>` : ''}
+      <label class="lb">Tickets<select data-ch="kfS" data-k="date">${opt(Object.entries(KF_DATE), s.date)}</select></label>
+      <label class="lb">Agrupar por<select data-ch="kfS" data-k="group">${opt(KF_GROUPS.slice(1), s.group || 'none')}</select></label>
+      <label class="lb">Meta<input type="number" step="0.1" data-ch="kfD" data-k="target" value="${esc(k.target ?? '')}"></label>
+      <label class="lb">Cumple si es<select data-ch="kfD" data-k="direction">${opt([['min', 'igual o mayor que la meta'], ['max', 'igual o menor que la meta']], k.direction)}</select></label></div>
+    ${s.metric === 'pct' ? cond('cond', 'Qué debe cumplirse') : ''}${cond('filters', 'Solo tickets con')}
+    <label class="lb">Pedir un cambio a la IA<div class="row"><input type="text" id="kf_change" placeholder="Ej. que sea por área y sin deuda técnica"><button class="btn" data-act="kfChange" ${f.busy ? 'disabled' : ''}>${f.busy === 'change' ? 'Ajustando…' : 'Ajustar'}</button></div></label>
+    <div class="row sp" style="margin-top:16px"><button class="btn" data-act="closeModal">Cancelar</button><button class="btn pri" data-act="kfSave">Guardar KPI</button></div>`);
+}
+async function kfPreview() {
+  const f = UI.kf, k = f.draft; if (!k) return;
+  try { const c = (await post('/kpi/check', k)).kpi; k.spec = c.spec; k.unit = c.unit; f.prevRes = null; const job = kfJob(k, { group: k.spec.group === 'none' ? '' : k.spec.group }); f.prevRes = { cur: await post('/kpi/run', job), group: job.spec.group }; }
+  catch (e) { f.prevRes = { cur: { error: e.message } }; }
+  if (f.draft === k) kfDraftModal();
+}
+const kfCell = x => x == null || x === '' ? '—' : x === true ? 'Sí' : x === false ? 'No' : esc(x);
+const kfDay = v => v ? new Date(v).toLocaleDateString('es-PE') : '—';
+async function kfDetail(id) {
+  const k = (S.kpiCatalog || []).find(x => x.id === id); if (!k) return;
+  openModal('<div class="empty">Cargando detalle…</div>');
+  try {
+    const job = kfJob(k, { rows: true }), r = await post('/kpi/run', job);
+    if (r.error) throw new Error(r.error);
+    UI.kf.csv = { name: k.name, rows: r.rows };
+    openModal(`<div class="row sp"><div><h2>${esc(k.name)}</h2><p class="muted sm">${esc(kfExplain(job.spec))} ${ymLabel(UI.kf.from)} a ${ymLabel(UI.kf.to)}.</p></div><div class="row"><button class="btn" data-act="kfCsv">${ic('down', 13)} CSV</button><button class="btn" data-act="closeModal">Cerrar</button></div></div>
+      <div class="kpi-detail-summary"><b>${esc(kpiFmt(r.value, k.unit))}</b><span>${esc(kpiState(k, r.value))} · ${r.n} ticket(s)</span></div>
+      ${r.groups.length ? `<div class="table-scroll"><table class="tb"><thead><tr><th>${esc(KF_LBL[job.spec.group] || 'Grupo')}</th><th>Valor</th><th>Tickets</th></tr></thead><tbody>${r.groups.map(g => `<tr><td>${esc(g.k)}</td><td><b>${kpiFmt(g.v, k.unit)}</b></td><td>${g.n}</td></tr>`).join('')}</tbody></table></div>` : ''}
+      <h3 style="margin:16px 0 8px">Tickets que lo componen</h3>${r.rows.length ? `<div class="table-scroll"><table class="tb"><thead><tr><th>Ticket</th><th>Cliente</th><th>Responsable</th>${k.spec.cond ? '<th>Cumple</th>' : ''}<th>Creado</th><th>Cerrado</th><th>Días</th></tr></thead><tbody>${r.rows.map(x => `<tr><td><b>#${esc(x.ticket_id)}</b> ${esc(trunc(x.subject, 70))}</td><td>${kfCell(x.client)}</td><td>${kfCell(x.assignee)}</td>${k.spec.cond ? `<td>${kfCell(x.cumple)}</td>` : ''}<td>${kfDay(x.created_at)}</td><td>${kfDay(x.resolved_at)}</td><td>${kfCell(x.resolution_days)}</td></tr>`).join('')}</tbody></table></div>${r.rows.length === 500 ? '<p class="muted sm">Se muestran los 500 más recientes.</p>' : ''}` : '<div class="empty">Sin tickets en este periodo.</div>'}`);
+  } catch (e) { openModal(`<div class="login-err">${esc(e.message)}</div><button class="btn" data-act="closeModal">Cerrar</button>`); }
+}
+function kfHistoryView() {
+  if (!hasDb()) return needDbHTML('El historial de cierres');
+  const f = UI.kf;
+  if (!f.hist) { f.hist = { items: null }; api('/kpi/history').then(r => { f.hist.items = r.items; softRender(); }).catch(e => { f.hist.err = e.message; softRender(); }); }
+  if (f.hist.err) return `<div class="login-err">${esc(f.hist.err)}</div>`;
+  if (!f.hist.items) return '<div class="empty">Cargando…</div>';
+  const cl = f.histClient || '', all = f.hist.items, clients = [...new Set(all.map(x => x.client).filter(Boolean))], rows = all.filter(x => isAdmin() || x.client).filter(x => cl ? x.client === cl : (isAdmin() ? !x.client : true));
+  const months = [...new Set(rows.map(x => x.period))].sort().slice(-12), names = [...new Map(rows.map(x => [x.kpi_id + '|' + x.client, x])).values()];
+  return `<div class="section-head"><div><h2>Cierres mensuales</h2><p class="muted sm">Valor congelado de cada KPI de tickets. El mes anterior se cierra solo cada madrugada; no cambia aunque se borren tickets o se archive el KPI.</p></div><div class="row"><select data-ch="kfHistClient" style="width:160px"><option value="">${isAdmin() ? 'Global' : 'Mis clientes'}</option>${clients.map(c => `<option ${c === cl ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>${isAdmin() ? `<input type="month" id="kf_close" value="${ymAdd(ymNow(), -1)}" style="width:150px"><button class="btn" data-act="kfClose">Cerrar mes</button>` : ''}</div></div>
+    ${names.length ? `<div class="table-scroll"><table class="tb"><thead><tr><th>KPI</th>${months.map(m => `<th>${ymLabel(m)}</th>`).join('')}</tr></thead><tbody>${names.map(n => `<tr><td><b>${esc(n.name)}</b><div class="muted xs">${esc(n.client || 'Global')}${n.target != null ? ` · meta ${kpiFmt(n.target, n.unit)}` : ''}</div></td>${months.map(m => { const x = rows.find(z => z.kpi_id === n.kpi_id && z.client === n.client && z.period === m); return `<td title="${x ? esc(`${x.n} ticket(s) · cerrado por ${x.closed_by}`) : ''}">${x ? kpiFmt(x.value, x.unit) : '—'}</td>`; }).join('')}</tr>`).join('')}</tbody></table></div>` : '<div class="empty">Todavía no hay meses cerrados.</div>'}`;
+}
+
+/* ---------- mesa de ayuda ---------- */
+const IN_ST = ['Nuevo', 'Abierto', 'Pendiente', 'En espera', 'Resuelto', 'Cerrado'], IN_PR = ['Baja', 'Normal', 'Alta', 'Urgente'];
+UI.inbox = { f: { estado: 'abiertos', q: '', client: '', area: '', assignee: '' }, list: null, counts: {}, cur: null, id: 0, people: null, err: '', busy: false, draft: {} };
+const isClient = () => (session() || {}).profile === 'client';
+async function inLoad(quiet) {
+  const b = UI.inbox; if (!hasDb() || !canViewModule('inbox') || b.busy) return;
+  b.busy = true;
+  try {
+    const r = await api('/inbox?' + new URLSearchParams(Object.entries(b.f).filter(x => x[1])));
+    b.list = r.tickets; b.counts = r.counts; b.scope = r.scope; b.err = '';
+    if (!b.people && !isClient()) b.people = (await api('/inbox/people')).people;
+    if (b.id && quiet) { const c = await api('/inbox/' + b.id); if (c.ticket.version !== (b.cur && b.cur.ticket.version)) b.cur = c; }
+  } catch (e) { b.err = e.message; if (!b.list) b.list = []; }
+  b.busy = false; if (UI.route.v === 'inbox') softRender();
+}
+const inWho = u => { const p = (UI.inbox.people || []).find(x => x.user === u); return p ? p.name : prettyUser(u); };
+const inPill = s => `<span class="pill ${({ Nuevo: 'p-red', Abierto: 'p-inference', Pendiente: 'p-cliente', Resuelto: 'p-green' })[s] || 'p-grey'}">${esc(s)}</span>`;
+const inLate = t => t.due_at && !['Resuelto', 'Cerrado'].includes(t.status) && new Date(t.due_at) < new Date();
+const SCOPE_TXT = { todo: 'todos los tickets', cliente: 'los tickets de tus clientes', area: 'los tickets de tu área', propios: 'tus tickets' };
+function inboxView() {
+  const b = UI.inbox;
+  if (!hasDb()) return `<div class="page"><h1>Mesa de ayuda</h1>${needDbHTML('La mesa de ayuda')}</div>`;
+  if (!b.list) { setTimeout(inLoad, 0); return '<div class="page"><div class="empty">Cargando…</div></div>'; }
+  if (b.id) return inTicketView();
+  const f = b.f, c = b.counts || {}, quick = (label, n, k, v) => `<button class="card in-count ${f[k] === v ? 'on' : ''}" data-act="inQuick" data-k="${k}" data-v="${esc(v)}"><b>${n || 0}</b><span>${label}</span></button>`;
+  return `<div class="page wide-page"><div class="section-head"><div><h1>${isClient() ? 'Mis solicitudes' : 'Mesa de ayuda'}</h1><p class="lead">Tickets abiertos por correo o desde la web. Ves ${SCOPE_TXT[b.scope] || 'tus tickets'}${isClient() || b.scope === 'todo' ? '.' : ' y los que tengas asignados.'}</p></div><div class="row">${isOwner() ? `<button class="btn" data-act="inRules">${ic('mail', 14)} Correo</button>` : ''}${canEditModule('inbox') || isClient() ? `<button class="btn pri" data-act="inNew">${ic('plus', 14)} Nuevo ticket</button>` : ''}</div></div>
+    ${b.err ? `<div class="login-err">${esc(b.err)}</div>` : ''}
+    ${isClient() ? '' : `<div class="in-counts">${quick('Abiertos', c.abiertos, 'assignee', '')}${quick('Sin asignar', c.sin_asignar, 'assignee', '-')}${quick('Asignados a mí', c.mios, 'assignee', meName())}<div class="card in-count ${c.vencidos ? 'late' : ''}"><b>${c.vencidos || 0}</b><span>Vencidos</span></div></div>`}
+    <div class="kf-filters"><input type="text" data-ch="inSet" data-k="q" placeholder="Buscar asunto, persona o PM-1001" value="${esc(f.q)}"><select data-ch="inSet" data-k="estado"><option value="abiertos">Abiertos</option>${IN_ST.map(s => `<option ${f.estado === s ? 'selected' : ''}>${s}</option>`).join('')}<option value="todos" ${f.estado === 'todos' ? 'selected' : ''}>Todos</option></select>
+      ${isClient() ? '' : `<select data-ch="inSet" data-k="client">${kfOpts([...clientOptions(), ...b.list.map(x => x.client).filter(Boolean)], f.client, 'Todos los clientes')}</select><select data-ch="inSet" data-k="area">${kfOpts(allAreas(), f.area, 'Todas las áreas')}</select>`}</div>
+    ${b.list.length ? `<div class="table-scroll"><table class="tb"><thead><tr><th>Ticket</th><th>Estado</th><th>Prioridad</th>${isClient() ? '' : '<th>Solicitante</th><th>Cliente</th><th>Área</th><th>Responsable</th>'}<th>Vence</th><th>Actualizado</th></tr></thead><tbody>${b.list.map(t => `<tr class="click" data-act="inOpen" data-id="${t.id}"><td><b>PM-${t.id}</b> ${esc(t.subject)} ${t.source === 'correo' ? ic('mail', 12) : ''}${t.restricted ? ' <span class="pill p-grey">Restringido</span>' : ''}</td><td>${inPill(t.status)}</td><td>${esc(t.priority)}</td>${isClient() ? '' : `<td class="sm">${esc(t.requester_name || t.requester_email || prettyUser(t.created_by))}</td><td>${kfCell(t.client)}</td><td>${kfCell(t.area)}</td><td>${t.assignee ? esc(inWho(t.assignee)) : '<span class="muted">Sin asignar</span>'}</td>`}<td>${t.due_at ? `<span class="${inLate(t) ? 'pill p-red' : ''}">${kfDay(t.due_at)}</span>` : '—'}</td><td class="muted sm">${ago(t.updated_at)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">No hay tickets con estos filtros.</div>'}</div>`;
+}
+const inSel = (k, list, cur, dis) => `<select data-ch="inPatch" data-k="${k}" ${dis ? 'disabled' : ''}>${list.map(([v, l]) => `<option value="${esc(v)}" ${v === (cur || '') ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+const withCur = (list, cur, none) => [['', none], ...[...new Set([...list, ...(cur ? [cur] : [])])].map(x => [x, x])];
+function inTicketView() {
+  const b = UI.inbox, d = b.cur; if (!d) return '<div class="page"><div class="empty">Cargando…</div></div>';
+  const t = d.ticket, ed = canEditModule('inbox'), dr = b.draft[t.id] || {}, closed = t.status === 'Cerrado';
+  const people = (b.people || []).map(p => [p.user, p.name]); if (t.assignee && !people.some(p => p[0] === t.assignee)) people.push([t.assignee, prettyUser(t.assignee)]);
+  return `<div class="page wide-page"><button class="btn sm" data-act="inBack">Volver a la lista</button>
+    <div class="in-head"><h1>${esc(t.subject)}</h1><p class="muted sm">PM-${t.id} · ${inPill(t.status)} · abierto ${ago(t.created_at)} por ${esc(t.requester_name || t.requester_email || prettyUser(t.created_by))}${t.source === 'correo' ? ' por correo' : ''}</p></div>
+    <div class="in-split"><div class="in-thread">${d.messages.map(m => `<article class="in-msg ${m.public ? m.direction : 'note'}"><header><b>${esc(m.direction === 'in' || String(m.author).includes('@') ? m.author : inWho(m.author))}</b><span>${m.public ? '' : 'Nota interna · '}${esc(fmtTS(m.created_at))}${m.mail_state === 'pendiente' || m.mail_state === 'enviando' ? ' · correo en cola' : m.mail_state === 'enviado' ? ' · enviado por correo' : ''}</span></header><p>${esc(m.body)}</p>${(m.attachments || []).length ? `<small>${ic('file', 12)} Adjuntos en el buzón: ${esc(m.attachments.map(a => a.name || a).join(', '))}</small>` : ''}${m.mail_state === 'error' ? `<div class="login-err">No se envió: ${esc(m.mail_error)} <button class="btn sm" data-act="inRetry" data-id="${m.id}">Reintentar</button></div>` : ''}</article>`).join('') || '<div class="empty">Sin mensajes.</div>'}
+      ${(ed || isClient()) && !closed ? `<div class="card in-reply"><textarea id="in_body" rows="4" data-ch="inDraft" placeholder="${isClient() ? 'Escribe tu mensaje' : dr.note ? 'Nota que solo ve el equipo' : 'Respuesta al solicitante'}">${esc(dr.body || '')}</textarea><div class="row sp wrap">${isClient() ? '<span></span>' : `<div class="row wrap"><label class="row sm"><input type="checkbox" data-ch="inNote" ${dr.note ? 'checked' : ''}> Nota interna</label>${t.requester_email && !dr.note ? `<label class="row sm"><input type="checkbox" id="in_mail" ${C.health.mail ? 'checked' : 'disabled'}> Enviar a ${esc(t.requester_email)}</label>` : ''}</div>`}<button class="btn pri" data-act="inReply">${dr.note ? 'Guardar nota' : 'Responder'}</button></div></div>` : closed ? '<p class="muted sm">El ticket está cerrado. Cámbialo a Abierto para responder.</p>' : ''}</div>
+      ${isClient() ? '' : `<aside class="card in-side"><label class="lb">Estado${inSel('status', IN_ST.map(x => [x, x]), t.status, !ed)}</label><label class="lb">Prioridad${inSel('priority', IN_PR.map(x => [x, x]), t.priority, !ed)}</label><label class="lb">Responsable${inSel('assignee', [['', 'Sin asignar'], ...people], t.assignee, !ed)}</label><label class="lb">Área${inSel('area', withCur(allAreas(), t.area, 'Sin área'), t.area, !ed)}</label><label class="lb">Cliente${inSel('client', withCur(clientOptions(), t.client, 'Sin cliente'), t.client, !ed)}</label><label class="lb">Vence<input type="date" data-ch="inPatch" data-k="due_at" value="${t.due_at ? isoDay(new Date(t.due_at)) : ''}" ${ed ? '' : 'disabled'}></label>
+        <label class="row sm"><input type="checkbox" data-ch="inPatch" data-k="restricted" ${t.restricted ? 'checked' : ''} ${ed ? '' : 'disabled'}> Restringido: solo lo ven el responsable, quien lo abrió, los observadores y el PM</label>
+        <label class="lb">Observadores<select data-ch="inWatch" ${ed ? '' : 'disabled'}><option value="">Agregar persona…</option>${people.filter(p => !(t.watchers || []).includes(p[0])).map(p => `<option value="${esc(p[0])}">${esc(p[1])}</option>`).join('')}</select></label><div>${(t.watchers || []).map(w => `<span class="ztag">${esc(inWho(w))}${ed ? ` <button class="ibtn" data-act="inUnwatch" data-u="${esc(w)}" aria-label="Quitar">${ic('x', 11)}</button>` : ''}</span>`).join(' ')}</div>
+        <details><summary>Historial (${d.log.length})</summary>${d.log.map(l => `<p class="sm"><b>${esc(prettyUser(l.actor))}</b> ${esc(l.change)} <span class="muted">${esc(fmtTS(l.at || l.created_at))}</span></p>`).join('')}</details></aside>`}</div></div>`;
+}
+async function inPatch(patch) {
+  const b = UI.inbox, t = b.cur.ticket, seen = Object.fromEntries(Object.keys(patch).map(k => [k, t[k]]));
+  try { await post(`/inbox/${t.id}/update`, { patch, seen }); toast('Cambio guardado'); } catch (e) { toast(e.message, 'err'); }
+  try { b.cur = await api('/inbox/' + t.id); } catch (e) { b.id = 0; b.cur = null; toast('Con este cambio el ticket dejó de estar a tu alcance.'); }
+  render(); inLoad(true);
+}
+function inRulesModal(r) {
+  UI.inbox.rules = r; const x = r.rules, rows = Object.entries(x.domains || {});
+  openModal(`<div class="row sp"><h2>Tickets por correo</h2><button class="btn" data-act="closeModal">Cerrar</button></div>${r.ready ? '' : '<div class="login-err">Falta MAIL_SECRET en el Worker y el script de Gmail (paso 4 de la guía).</div>'}
+    <p class="muted sm">El dominio del remitente decide a qué cliente y área entra el ticket. Un remitente sin regla entra sin cliente: solo lo ves tú y quien tenga alcance total o del área.</p>
+    <label class="lb">Reglas, una por línea: dominio, cliente, área<textarea id="ir_dom" rows="6" placeholder="acme.com, Acme, Operaciones">${esc(rows.map(([d, v]) => [d, v.client, v.area].join(', ')).join('\n'))}</textarea></label>
+    <label class="lb">Área para remitentes sin regla<input type="text" id="ir_area" value="${esc(x.area || '')}"></label>
+    <label class="lb">Dominios de tu equipo (sus correos cuentan como respuesta, no como solicitud)<input type="text" id="ir_team" value="${esc((x.team || []).join(', '))}"></label>
+    <label class="row sm" style="margin-top:10px"><input type="checkbox" id="ir_ack" ${x.ack ? 'checked' : ''}> Enviar acuse de recibo automático</label>
+    <div class="row sp" style="margin-top:14px"><button class="btn" data-act="closeModal">Cancelar</button><button class="btn pri" data-act="inRulesSave">Guardar</button></div>`);
+}
+
+/* ---------- auditoría y versiones ---------- */
+UI.audit = null;
+function auditView() {
+  if (!UI.audit) { UI.audit = { items: null }; api('/audit').then(r => { UI.audit.items = r.items; softRender(); }).catch(e => { UI.audit = null; toast(e.message, 'err'); }); }
+  const it = UI.audit && UI.audit.items;
+  if (!it) return '<div class="empty">Cargando…</div>';
+  return `<div class="card"><p class="muted sm">Registro del servidor. Nadie puede editarlo ni borrarlo desde PM Hub.</p><div class="table-scroll"><table class="tb"><thead><tr><th>Fecha</th><th>Usuario</th><th>Acción</th><th>Sobre</th><th>Detalle</th><th>IP</th></tr></thead><tbody>${it.map(x => `<tr><td class="sm" style="white-space:nowrap">${esc(new Date(x.at).toLocaleString('es-PE'))}</td><td><b>${esc(x.actor)}</b></td><td>${esc(x.action)}</td><td>${esc(x.target || '—')}</td><td class="sm">${esc(x.detail || '')}</td><td class="muted sm">${esc(x.ip || '')}</td></tr>`).join('') || '<tr><td colspan="6">Sin registros.</td></tr>'}</tbody></table></div></div>`;
+}
+async function versionsModal(id) {
+  openModal('<div class="empty">Cargando versiones…</div>');
+  try {
+    const items = (await api(`/history?kind=T&id=${encodeURIComponent(id)}`)).items; UI.versions = { id, items };
+    openModal(`<div class="row sp"><div><h2>Versiones de #${esc(id)}</h2><p class="muted sm">Copias guardadas antes de cada cambio. Recuperar una crea un cambio nuevo; la actual también queda guardada.</p></div><button class="btn" data-act="closeModal">Cerrar</button></div>
+      ${items.length ? items.map((v, i) => `<div class="card kf-ver"><div class="row sp"><b>${esc(fmtTS(v.at))}</b><span class="muted sm">reemplazada por ${esc(prettyUser(v.by || ''))}</span><button class="btn sm" data-act="verRestore" data-i="${i}">Recuperar</button></div><p class="sm">${esc(trunc((v.data && v.data.notes) || 'Sin notas', 260))}</p><p class="muted xs">${((v.data && v.data.steps) || []).length} paso(s) · ${((v.data && v.data.plan) || []).length} actividad(es) · ${((v.data && v.data.meetings) || []).length} reunión(es)</p></div>`).join('') : '<div class="empty">Todavía no hay versiones anteriores.</div>'}`);
+  } catch (e) { openModal(`<div class="login-err">${esc(e.message)}</div><button class="btn" data-act="closeModal">Cerrar</button>`); }
+}
+function healthCard() {
+  const h = C.health, w = (h && h.warnings) || [], a = UI.aiStat;
+  if (!a && isOwner() && configured()) { UI.aiStat = {}; api('/ai/status').then(r => { UI.aiStat = r; softRender(); }).catch(() => { }); }
+  const NAME = { groq: 'Groq', gemini: 'Gemini', cloudflare: 'Cloudflare', openrouter: 'OpenRouter' };
+  return `<div class="card stack" style="margin-bottom:16px"><h3>Estado del sistema</h3><div class="row wrap"><span class="pill ${hasDb() ? 'p-green' : 'p-red'}">Supabase ${hasDb() ? 'conectado' : 'sin configurar'}</span><span class="pill ${h && h.mail ? 'p-green' : 'p-grey'}">Correo ${h && h.mail ? 'listo' : 'sin configurar'}</span></div>
+    ${w.length ? `<div class="login-err"><b>Seguridad por corregir</b><ul class="clean">${w.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : h ? '<div class="muted sm">Sin avisos de seguridad en la configuración del Worker.</div>' : ''}
+    ${a && a.providers ? `<div><b class="sm">IA de hoy</b><div class="table-scroll"><table class="tb"><thead><tr><th>Proveedor</th><th>Respuestas</th><th>Fallos</th><th>Estado</th></tr></thead><tbody>${a.providers.map(p => { const u = (a.today || []).filter(x => x.provider === p), z = a.paused.filter(x => x.provider === p); return `<tr><td>${NAME[p] || p}</td><td>${u.reduce((s, x) => s + (x.calls || 0), 0)}</td><td>${u.reduce((s, x) => s + (x.errors || 0), 0)}</td><td class="sm">${z.length ? `${z.length} modelo(s) en pausa hasta ${esc(fmtTS(Math.min(...z.map(x => x.until))))}` : 'Disponible'}</td></tr>`; }).join('')}</tbody></table></div>${a.missing.length ? `<div class="muted sm">Respaldos gratuitos sin activar: ${esc(a.missing.join(', '))}.</div>` : ''}</div>` : ''}</div>`;
+}
+
+Object.assign(ACT, {
+  reload: () => location.reload(),
+  adminOn: () => elevateModal(),
+  adminConfirm: async () => {
+    try { const r = await post('/elevate', { password: $('#el_pass').value }); setSession({ token: r.token, exp: r.exp }); C.me.mode = 'admin'; C.me.adminUntil = r.adminUntil; closeModal(); UI.audit = null; loadUsers(); render(); toast('Modo Admin activo'); }
+    catch (e) { const x = $('#el_err'); if (x) x.innerHTML = `<div class="login-err">${esc(e.message)}</div>`; }
+  },
+  adminOff: async () => { try { const r = await post('/elevate', { off: true }); setSession({ token: r.token, exp: r.exp }); } catch (e) { return toast(e.message, 'err'); } C.me.mode = 'pm'; C.me.adminUntil = 0; UI.um.cred = null; render(); },
+  pwOpen: () => openModal(passwordHTML(false)),
+  pwSave: async () => {
+    const bad = m => { $('#pw_err').innerHTML = `<div class="login-err">${esc(m)}</div>`; };
+    if ($('#pw_new').value !== $('#pw_rep').value) return bad('Las dos contraseñas nuevas no coinciden.');
+    try { const r = await post('/password', { current: $('#pw_cur').value, next: $('#pw_new').value }); setSession({ token: r.token, exp: r.exp }); location.reload(); } catch (e) { bad(e.message); }
+  },
+  kfAsk: async () => {
+    const f = UI.kf; f.ask = $('#kf_text').value.trim(); if (f.ask.length < 4) return toast('Describe el KPI que necesitas.', 'err');
+    f.busy = 'ask'; render();
+    try { const r = await post('/kpi/ask', { text: f.ask, provider: S.settings.aiProvider }); f.draft = { ...r.kpi, via: r.via, request: f.ask }; f.prevRes = null; f.busy = ''; render(); kfDraftModal(); kfPreview(); }
+    catch (e) { f.busy = ''; render(); toast(e.message, 'err'); }
+  },
+  kfNew: () => { const f = UI.kf; f.draft = { name: 'Tickets cerrados', unit: 'tickets', target: null, direction: 'min', spec: { metric: 'count', date: 'resolved', filters: [], group: 'none' } }; f.prevRes = null; kfDraftModal(); kfPreview(); },
+  kfEdit: d => { const k = (S.kpiCatalog || []).find(x => x.id === d.id); if (!k) return; UI.kf.draft = JSON.parse(JSON.stringify(k)); UI.kf.prevRes = UI.kf.res[k.id]; kfDraftModal(); },
+  kfChange: async () => {
+    const f = UI.kf, text = $('#kf_change').value.trim(); if (!text) return; f.busy = 'change'; kfDraftModal();
+    try { const r = await post('/kpi/ask', { text, current: { name: f.draft.name, target: f.draft.target, direction: f.draft.direction, ...f.draft.spec } }); f.draft = { ...f.draft, ...r.kpi, via: 'ia' }; } catch (e) { toast(e.message, 'err'); }
+    f.busy = ''; kfDraftModal(); kfPreview();
+  },
+  kfCondDel: d => { UI.kf.draft.spec[d.n].splice(+d.i, 1); if (d.n === 'cond' && !UI.kf.draft.spec.cond.length) return kfDraftModal(); kfPreview(); },
+  kfCondAdd: d => {
+    const s = UI.kf.draft.spec, f = $(`#kfc_${d.n}_f`).value, op = $(`#kfc_${d.n}_o`).value, raw = $(`#kfc_${d.n}_v`).value.trim(), bool = /^(on_time|overdue|is_open|reopened|has_assignee|has_due)$/.test(f);
+    if (!bool && !raw) return toast('Escribe el valor de la condición.', 'err');
+    s[d.n] = s[d.n] || []; s[d.n].push({ f, op: bool ? 'eq' : op, v: bool ? op !== 'neq' : raw }); kfPreview();
+  },
+  kfSave: async () => {
+    const f = UI.kf, k = f.draft; if (!isAdmin() || !k) return;
+    let c; try { c = (await post('/kpi/check', k)).kpi; } catch (e) { return toast(e.message, 'err'); }
+    const old = (S.kpiCatalog || []).find(x => x.id === k.id), now = Date.now(), { dropped, ...clean } = c;
+    const row = { ...(old || {}), ...clean, id: k.id || uid(), source: 'facts', metric: clean.spec.metric, group: 'Tickets', frequency: 'Mensual', owner: (old && old.owner) || 'Project Manager', iso: (old && old.iso) || '9.1', formula: kfExplain(clean.spec), request: k.request || (old && old.request) || '', active: true, archived: false, createdAt: (old && old.createdAt) || now, createdBy: (old && old.createdBy) || meName(), updatedAt: now, updatedBy: meName() };
+    S.kpiCatalog = (S.kpiCatalog || []).filter(x => x.id !== row.id).concat(row);
+    auditAdmin(old ? 'Editó KPI' : 'Creó KPI', row.name); f.draft = null; f.ask = ''; save(500); closeModal(); render(); toast('KPI guardado');
+  },
+  kfDetail: d => kfDetail(d.id),
+  kfCsv: () => { const c = UI.kf.csv; if (!c || !c.rows.length) return; const cols = Object.keys(c.rows[0]), q = v => { let s = v == null ? '' : String(v); if (/^[=+\-@\t\r]/.test(s) && typeof v !== 'number') s = "'" + s; return `"${s.replace(/"/g, '""')}"`; }; download(`${norm(c.name).replace(/[^a-z0-9]+/g, '-')}.csv`, '\ufeff' + [cols.join(','), ...c.rows.map(r => cols.map(x => q(r[x])).join(','))].join('\r\n'), 'text/csv'); },
+  kfFill: async () => {
+    const f = UI.kf, n = Math.min(24, ymSpan(f.from, f.to)); let total = 0;
+    try { for (let i = 0; i < n; i++) { const m = ymAdd(f.from, i); let page = 1; do { f.fill = `Leyendo ${ymLabel(m)}…`; render(); const r = await post('/kpi/backfill', { month: m, page, keywords: S.settings.keywords }); total += r.saved; page = r.next; } while (page); } toast(`${total} ticket(s) cerrados registrados`); }
+    catch (e) { toast(`Se registraron ${total}. ${e.message}`, 'err'); }
+    f.fill = ''; f.dims = null; f.key = ''; render();
+  },
+  kfClose: async () => { const m = $('#kf_close').value, has = UI.kf.hist.items.some(x => x.period === m); if (has && !confirm('Ese mes ya está cerrado. ¿Recalcularlo con los datos actuales?')) return; try { const r = await post('/kpi/close', { period: m, force: has }); toast(`${r.saved} valor(es) guardados`); UI.kf.hist = null; render(); } catch (e) { toast(e.message, 'err'); } },
+  kpiRestore: d => { const k = S.kpiCatalog.find(x => x.id === d.id); if (!k) return; k.archived = false; k.active = true; k.updatedAt = Date.now(); auditAdmin('Restauró KPI', k.name); save(500); render(); },
+  inQuick: d => { const b = UI.inbox; b.f[d.k] = d.v; b.f.estado = 'abiertos'; inLoad(); render(); },
+  inOpen: async d => { const b = UI.inbox; b.id = +d.id; b.cur = null; render(); try { b.cur = await api('/inbox/' + b.id); } catch (e) { b.id = 0; toast(e.message, 'err'); } render(); },
+  inBack: () => { UI.inbox.id = 0; UI.inbox.cur = null; render(); inLoad(); },
+  inNew: () => {
+    const c = isClient();
+    openModal(`<div class="row sp"><h2>Nuevo ticket</h2><button class="btn" data-act="closeModal">Cerrar</button></div><label class="lb">Asunto<input type="text" id="in_subject" maxlength="300"></label><label class="lb">Descripción<textarea id="in_desc" rows="5"></textarea></label>
+      <div class="kf-form"><label class="lb">Prioridad<select id="in_prio">${IN_PR.map(p => `<option ${p === 'Normal' ? 'selected' : ''}>${p}</option>`).join('')}</select></label>${c ? '' : `<label class="lb">Cliente<select id="in_client"><option value="">Sin cliente (interno)</option>${clientOptions().filter(clientOk).map(x => `<option>${esc(x)}</option>`).join('')}</select></label><label class="lb">Área<select id="in_area"><option value="">Sin área</option>${allAreas().map(x => `<option>${esc(x)}</option>`).join('')}</select></label><label class="lb">Vence<input type="date" id="in_due"></label><label class="lb">Nombre del solicitante<input type="text" id="in_rname"></label><label class="lb">Correo del solicitante<input type="email" id="in_rmail"></label>`}</div>
+      ${c ? '' : '<label class="row sm" style="margin-top:10px"><input type="checkbox" id="in_res"> Restringido</label>'}<div class="row sp" style="margin-top:14px"><button class="btn" data-act="closeModal">Cancelar</button><button class="btn pri" data-act="inCreate">Crear ticket</button></div>`);
+  },
+  inCreate: async (d, el) => {
+    const v = i => ($('#' + i) || {}).value || ''; if (!v('in_subject').trim()) return toast('Escribe el asunto.', 'err'); el.disabled = true;
+    try { const r = await post('/inbox', { subject: v('in_subject'), body: v('in_desc'), priority: v('in_prio'), client: v('in_client'), area: v('in_area'), due_at: v('in_due') ? new Date(v('in_due') + 'T23:59:00').toISOString() : '', requester_name: v('in_rname'), requester_email: v('in_rmail'), restricted: !!($('#in_res') || {}).checked }); closeModal(); toast(`Ticket PM-${r.id} creado`); inLoad(); ACT.inOpen({ id: r.id }); }
+    catch (e) { el.disabled = false; toast(e.message, 'err'); }
+  },
+  inReply: async (d, el) => {
+    const b = UI.inbox, id = b.id, dr = b.draft[id] || {}, body = $('#in_body').value.trim(); if (!body) return; el.disabled = true;
+    try { await post(`/inbox/${id}/reply`, { body, public: !dr.note, mail: !!($('#in_mail') || {}).checked }); delete b.draft[id]; b.cur = await api('/inbox/' + id); render(); inLoad(true); } catch (e) { el.disabled = false; toast(e.message, 'err'); }
+  },
+  inRetry: async d => { try { await post(`/inbox/${UI.inbox.id}/retry`, { message: d.id }); UI.inbox.cur = await api('/inbox/' + UI.inbox.id); render(); } catch (e) { toast(e.message, 'err'); } },
+  inUnwatch: d => inPatch({ watchers: UI.inbox.cur.ticket.watchers.filter(x => x !== d.u) }),
+  inRules: async () => { try { inRulesModal(await api('/inbox/rules')); } catch (e) { toast(e.message, 'err'); } },
+  inRulesSave: async () => {
+    const domains = {}; $('#ir_dom').value.split('\n').map(l => l.split(',').map(x => x.trim())).filter(x => x[0]).forEach(([d, client, area]) => domains[d] = { client: client || '', area: area || '' });
+    try { await post('/inbox/rules', { domains, area: $('#ir_area').value, team: $('#ir_team').value.split(',').map(x => x.trim()).filter(Boolean), ack: $('#ir_ack').checked }); closeModal(); toast('Reglas guardadas'); } catch (e) { toast(e.message, 'err'); }
+  },
+  versions: d => versionsModal(d.id),
+  verRestore: d => {
+    const v = UI.versions.items[+d.i], t = S.tickets[UI.versions.id]; if (!v || !t || !confirm('¿Recuperar esta versión del ticket?')) return;
+    SH_T.filter(k => !['zdStatus', 'updatedAt', 'zdClosed', 'audit', 'subject'].includes(k)).forEach(k => { if (v.data[k] === undefined) delete t[k]; else t[k] = JSON.parse(JSON.stringify(v.data[k])); });
+    ['steps', 'reminders', 'meetings'].forEach(k => { if (!Array.isArray(t[k])) t[k] = []; }); auditTicket(t, 'Recuperó una versión anterior', fmtTS(v.at)); save(500); closeModal(); render(); toast('Versión recuperada');
+  }
+});
+Object.assign(CH, {
+  kfSet: el => { const f = UI.kf; f[el.dataset.k] = el.value || (el.type === 'month' ? f[el.dataset.k] : ''); if (f.from > f.to) el.dataset.k === 'from' ? f.to = f.from : f.from = f.to; render(); },
+  kfAskText: el => { UI.kf.ask = el.value; },
+  kfHistClient: el => { UI.kf.histClient = el.value; render(); },
+  kfD: el => { const k = UI.kf.draft, v = el.value; k[el.dataset.k] = el.dataset.k === 'target' ? (v === '' ? null : Number(v)) : v; if (el.dataset.k !== 'name') kfDraftModal(); },
+  kfS: el => { const s = UI.kf.draft.spec; s[el.dataset.k] = el.value; if (['sum', 'avg', 'median', 'p90'].includes(s.metric)) s.measure = s.measure || 'resolution_days'; else delete s.measure; if (s.metric === 'pct') { if (!(s.cond || []).length) s.cond = [{ f: 'on_time', op: 'eq', v: true }]; } else delete s.cond; kfPreview(); },
+  inSet: el => { UI.inbox.f[el.dataset.k] = el.value; inLoad(); },
+  inPatch: el => { const k = el.dataset.k; inPatch({ [k]: el.type === 'checkbox' ? el.checked : k === 'due_at' ? (el.value ? new Date(el.value + 'T23:59:00').toISOString() : null) : el.value }); },
+  inWatch: el => { if (el.value) inPatch({ watchers: [...(UI.inbox.cur.ticket.watchers || []), el.value] }); },
+  inDraft: el => { const b = UI.inbox; (b.draft[b.id] = b.draft[b.id] || {}).body = el.value; },
+  inNote: el => { const b = UI.inbox, d = b.draft[b.id] = b.draft[b.id] || {}; d.body = $('#in_body').value; d.note = el.checked; render(); }
+});
+['adminOn', 'adminConfirm', 'adminOff', 'pwOpen', 'pwSave', 'kfDetail', 'kfCsv', 'inQuick', 'inOpen', 'inBack', 'inNew', 'inCreate', 'inReply', 'inRetry', 'versions'].forEach(x => VIEW_ACT.add(x));
+['kfSet', 'kfHistClient', 'inSet', 'inDraft', 'inNote'].forEach(x => VIEW_CH.add(x));
+
+/* Consulta barata cada 20 s: solo descarga datos si alguien guardó algo. */
+async function pollRev() {
+  if (document.hidden || !session() || !C.identityVerified || (C.me && C.me.mustChange)) return;
+  if (hasDb() && canSyncShared() && !SH.busy) { try { const r = await api('/rev'); if (r.rev !== SH.rev) await syncShared(); } catch (e) { SH.err = e.message; } }
+  if (UI.route.v === 'inbox' && UI.inbox.list && ++pollRev.n % 3 === 0) inLoad(true);
+}
+pollRev.n = 0;
+let tipEl = null;
+document.addEventListener('pointermove', e => {
+  const el = e.target.closest && e.target.closest('[data-tip]');
+  if (!el) { if (tipEl) tipEl.hidden = true; return; }
+  if (!tipEl) { tipEl = document.createElement('div'); tipEl.className = 'kf-tip'; document.body.appendChild(tipEl); }
+  tipEl.textContent = el.dataset.tip; tipEl.hidden = false;
+  tipEl.style.left = Math.min(innerWidth - tipEl.offsetWidth - 8, e.clientX + 12) + 'px'; tipEl.style.top = Math.max(8, e.clientY - 34) + 'px';
+});
+document.addEventListener('error', e => { const v = e.target.closest && e.target.closest('.client-portal-visual'); if (v) v.style.display = 'none'; }, true);
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'el_pass') ACT.adminConfirm(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) pollRev(); });
 
 /* ---------- arranque ---------- */
 (async function init() {
   // Primero se consulta /me. El menú y las funciones administrativas no confían en el owner guardado en el navegador.
   if (configured() && session()) {
     const verified = await loadMe({ defer: true });
+    if (!verified && session() && UI.meStatus !== 401) {   // caída temporal: la sesión y lo pendiente se conservan
+      $('#app').innerHTML = `<div class="login-wrap"><div class="login card"><h1>Sin conexión con el servidor</h1><p class="muted">Tus datos siguen guardados. Espera un momento y vuelve a intentarlo.</p><button class="btn pri" data-act="reload">Reintentar</button></div></div>`; return;
+    }
     if (!verified) { logout('No se pudo verificar tu cuenta con el servidor. Inicia sesión nuevamente.'); return; }
   }
   // Nunca mostrar una caché administrativa anterior a una cuenta colaboradora.
   if (session() && C.identityVerified && !isAdmin()) {
-    S.tickets = {}; S.statusManual = []; S.clientStatuses = []; S.clientUpdates = []; S.adminAudit = []; S.archive = []; S.clientCfg = {}; S.folders = defaults().folders; S.gone = {}; S.log = []; S.notifications = []; S.slackNoTicket = []; S.slackSpaces = {}; S.globalPlan = []; S.kpiCatalog = []; S.kpiMeasurements = []; S.kpiSnapshots = [];
+    blankShared();   // también borra la base de comparación: si no, lo vacío parecería un borrado mío
     C.comments = {}; C.slack = {}; C.slackMembers = {}; C.slackUsers = {}; C.slackDirectory = []; C.slackDirectoryErr = ''; C.allowedTicketIds = null; C.zendeskTicketIds = null; C.allowedSlackChannelIds = null; C.channels = []; UI.slackView.selected = ''; UI.slackView.detail = null; UI.slackView.loading = false; UI.slackView.tab = 'channels'; C.workspaceUrl = ''; C.teamId = ''; UI.tabs = []; UI.tab = {}; UI.ticketAcl = {}; UI.dailyText = ''; UI.extra = {}; UI.techRes = {};
   }
+  // Sin cambios pendientes, el servidor manda: lo local se toma como «sin tocar».
+  if (session() && isAdmin() && !isPending()) { SH.base = { rev: 0, data: extractShared() }; SH.rev = 0; }
+  if (C.me && C.me.mustChange) { render(); return; }
   if (session() && C.identityVerified && !canViewModule(moduleForRoute())) {
     const first = PM_MODULES.find(x => canViewModule(x.id));
     UI.route = first ? { v: routeForModule(first.id), id: 'all' } : { v: 'myTickets', id: 'all' };
