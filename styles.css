@@ -1290,3 +1290,56 @@ table.tb tr.click:hover td{background:#f5f8fd}
   .req-template-grid{grid-template-columns:1fr}
   .req-composer-actions{align-items:stretch}
 }
+
+
+/* ===== v6 ===== */
+:root{--surface:#fff;--accent:#2458d3;--accent-soft:#e9effb}
+input[type=month],input[type=email],input[type=datetime-local]{border:1px solid #c2c8cc;border-radius:6px;padding:7px 9px;background:#fff}
+input[type=email]{width:100%}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.mode-pill{border:1px solid var(--line);background:#fff;border-radius:99px;padding:4px 10px}
+.sync .mode-pill.on{background:var(--amber-bg);border-color:#e0a23c;color:var(--amber);font-weight:600}
+.admin-lock{text-align:center;padding:38px 20px;max-width:560px;margin:20px auto}
+.admin-lock .muted{max-width:46ch;margin:8px auto 16px}
+.kf-ask{margin:14px 0}.kf-ask textarea{margin:10px 0;min-height:58px}
+.kf-filters{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;margin:14px 0}
+.kf-filters label{font-size:12px;color:var(--muted);display:grid;gap:3px}
+.kf-filters select,.kf-filters input{width:auto;min-width:130px;max-width:230px;color:var(--ink)}
+.kf-filters input[type=text]{min-width:240px}
+.kf-base{margin-bottom:12px}
+.is-loading{opacity:.55}
+.kf-bars{display:grid;gap:7px;margin:12px 0 6px}
+.kf-bar{display:grid;grid-template-columns:minmax(60px,34%) 1fr auto;gap:8px;align-items:center;font-size:12px}
+.kf-l{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kf-bar b{font-weight:600;font-variant-numeric:tabular-nums}
+.kf-t i{display:block;height:12px;min-width:2px;background:var(--accent);border-radius:0 4px 4px 0}
+.kf-bar:hover .kf-t i{background:#1b45a8}
+.kf-line{width:100%;height:auto;margin:10px 0 4px;display:block}
+.kf-line polyline{fill:none;stroke:var(--accent);stroke-width:2;stroke-linejoin:round}
+.kf-line circle{fill:var(--accent);stroke:#fff;stroke-width:2}
+.kf-line .ax{stroke:var(--line)}.kf-line .goal{stroke:#87929d;stroke-dasharray:4 3}
+.kf-line text{font-size:9.5px;fill:var(--muted)}.kf-line .val{fill:var(--ink);font-weight:600;font-size:10.5px}
+.kf-line rect{fill:transparent}
+.kf-tip{position:fixed;z-index:60;pointer-events:none;background:#2f3941;color:#fff;font-size:12px;padding:5px 9px;border-radius:6px;max-width:280px}
+.kf-explain{background:var(--accent-soft);border-radius:8px;padding:10px 12px;margin:12px 0;font-size:13px}
+.kf-prev:hover{transform:none}
+.kf-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:0 12px}
+.kf-conds{margin-top:14px;display:grid;gap:7px}.kf-conds .row>*{width:auto}.kf-conds input{max-width:210px}
+.kf-ver{margin:8px 0}
+.in-counts{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
+.in-count{text-align:left;display:grid;gap:2px;font:inherit}
+button.in-count{cursor:pointer}button.in-count:hover{border-color:var(--accent)}
+.in-count b{font-size:22px}.in-count span{font-size:12px;color:var(--muted)}
+.in-count.on{border-color:var(--accent);background:var(--accent-soft)}.in-count.late b{color:var(--red)}
+.in-head{margin:14px 0}
+.in-split{display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:18px;align-items:start}
+.in-thread{display:grid;gap:10px}
+.in-msg{border:1px solid var(--line);border-radius:10px;padding:11px 14px;background:#fff}
+.in-msg.out{background:var(--bubble);border-color:#cfe5e8}.in-msg.note{background:var(--note);border-color:#ecdca6}
+.in-msg header{display:flex;justify-content:space-between;gap:10px;font-size:12px;color:var(--muted)}.in-msg header b{color:var(--ink)}
+.in-msg p{margin:6px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.in-reply textarea{margin-bottom:10px}
+.in-side .lb:first-child{margin-top:0}.in-side .lb select,.in-side .lb input{margin-top:3px;color:var(--ink)}
+@media(max-width:860px){.in-split{grid-template-columns:1fr}.kf-filters select,.kf-filters input{max-width:100%}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+.kpi-detail-summary{display:flex;gap:10px;align-items:baseline;margin:12px 0}.kpi-detail-summary b{font-size:24px}
