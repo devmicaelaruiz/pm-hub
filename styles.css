@@ -1383,3 +1383,7 @@ button.in-count{cursor:pointer}button.in-count:hover{border-color:var(--accent)}
 .addrow2{grid-template-columns:minmax(140px,1fr) 140px 110px auto}
 .content .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr))}.content .kpis .kpi{min-width:0;width:auto}
 @media(max-width:720px){.home-ns{grid-template-columns:1fr 1fr;gap:8px}.home-n{padding:12px}}
+.sl-q{border:1px solid #c2c8cc;border-radius:8px;padding:9px 12px;background:#fff;font-size:14px}
+.sl-acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:auto;padding-top:6px}
+.chip b{font-weight:600;opacity:.75;margin-left:3px}
+.kf-explain summary{cursor:pointer}.kf-explain p,.kf-explain ul{margin:8px 0 0}
