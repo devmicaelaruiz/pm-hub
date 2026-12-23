@@ -4,7 +4,7 @@
    Web estática (GitHub Pages) + proxy Cloudflare Worker (Zendesk, Slack, IA)
    ===================================================================== */
 
-const VERSION = 'v6.3.0';
+const VERSION = 'v6.6.0';
 const DEFAULT_WORKER_URL = String((window.PM_HUB_CONFIG && window.PM_HUB_CONFIG.workerUrl) || '').trim().replace(/\/+$/, '');
 
 /* ---------- utilidades ---------- */
@@ -18,8 +18,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const trunc = (s, n) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
 const isoDay = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const isoLocal = d => `${isoDay(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-const parseDue = v => v ? new Date(v.length <= 10 ? v + 'T23:59:00' : v) : null;
+/* «2026-12-24T00:00:00Z» lo escribía el Gantt para decir «ese día»: leído como hora UTC, en Perú caía el día anterior. */
+const dueFix = v => v ? String(v).replace(/^(\d{4}-\d\d-\d\d)T00:00:00(\.000)?Z$/, '$1') : v;
+const dueSplit = v => { v = dueFix(v) || ''; if (v.length <= 10) return { date: v, time: '' }; const d = new Date(v); return isNaN(d) ? { date: v.slice(0, 10), time: '' } : { date: isoDay(d), time: `${pad(d.getHours())}:${pad(d.getMinutes())}` }; };
+const dueJoin = (d, t) => d ? (t ? `${d}T${t}` : d) : '';
+const parseDue = v => { v = dueFix(v); return v ? new Date(v.length <= 10 ? v + 'T23:59:00' : v) : null; };
 const fmtDue = v => {
+  v = dueFix(v);
   if (!v) return '—';
   const d = new Date(v.length <= 10 ? v + 'T00:00:00' : v);
   return v.length <= 10 ? `${pad(d.getDate())}/${pad(d.getMonth() + 1)}` : `${pad(d.getDate())}/${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -82,7 +87,9 @@ const ICONS = {
 const ic = (n, s = 16) => `<svg class="ic" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[n] || ''}</svg>`;
 
 /* ---------- constantes ---------- */
-const TYPES = { pry: 'Proyecto', evo: 'Evolutivo', dt: 'Deuda técnica' };
+const TYPES = { pry: 'Proyecto', evo: 'Evolutivo', dt: 'Deuda técnica', sop: 'Soporte', otro: 'Otro', plt: 'Piloto', dm: 'Demo', slack: 'Solo Slack' };
+/* Cómo se nombra un ticket en pantalla: número de Zendesk, o código del requerimiento de Slack. */
+const tRef = t => String(t.id).startsWith('slack:') ? (t.ticketCode || '#' + (t.slackName || 'canal de Slack')) : '#' + t.id;
 const STATUSES = ['En Inference', 'Listo para Tecnología', 'En Tecnología', 'Esperando cliente', 'Esperando proveedor', 'En pruebas', 'En espera', 'Bloqueado', 'Cerrado'];
 const ticketStatusOptions = () => [...STATUSES, ...((S && Array.isArray(S.customTicketStatuses)) ? S.customTicketStatuses : [])].filter((x, i, a) => x && a.findIndex(y => norm(y) === norm(x)) === i);
 const OWN = { cliente: 'Cliente', inference: 'Inference' };
@@ -204,6 +211,7 @@ function activeTicketWriteModule() {
   if (UI.route.v === 'home') return ['ticket', 'pending', 'dash', 'status', 'gantt', 'cal'].find(canEditModule) || 'home';
   if (!t || !isSlackOnlyRecord(t)) return moduleForRoute();
   const tab = UI.tab[t.id] || 'seg';
+  if (canEditModule('ticket')) return 'ticket';
   return ({ gantt: 'gantt', meet: 'meetings', slack: 'slack', access: 'slack', tpl: 'templates' })[tab] || 'ticket';
 }
 const PEND_K = 'pm_pending_v1';
@@ -261,6 +269,7 @@ async function login(url, user, password, remember) {
   S.settings.workerUrl = DEFAULT_WORKER_URL || url; persistLocal();
 }
 function logout(msg) {
+  UI.cr = { list: [], dir: null, note: '', err: '', q: '', busy: false };
   C.identityVerified = false; C.me = null;
   localStorage.removeItem(SESS);
   try { Object.values(TM).forEach(clearInterval); } catch { }
@@ -343,9 +352,10 @@ function typeOf(form, subj) {
   if (f.includes('evolutiv')) return 'evo';
   if (f.includes('deuda')) return 'dt';
   if (f.includes('proyecto')) return 'pry';
+  if (/soporte|incidente|incidencia/.test(f)) return 'sop';
   if (/^\s*\[evolutiv/.test(s)) return 'evo';
   if (/^\s*\[deuda/.test(s)) return 'dt';
-  return 'pry';
+  return f ? 'otro' : 'pry';
 }
 function cleanBody(t) {
   t = String(t || '').replace(/\r/g, '');
@@ -434,7 +444,7 @@ function channelTicketScore(t, c) {
   const channelKey = compactClient([c.name, c.topic, c.purpose].filter(Boolean).join(' '));
   const clientMatch = clientKey.length >= 4 && channelKey.includes(clientKey);
   let score = idMatch ? 100 : subjectMatch ? 45 : 0;
-  if (p.type && p.type === t.type) score += 12;
+  if (p.type && p.type === kindOf(t)) score += 12;
   if (clientMatch) score += 18;
   if (p.client && clientKey && (clientKey.includes(compactClient(p.client)) || compactClient(p.client).includes(clientKey))) score += 10;
   return score;
@@ -559,15 +569,17 @@ function dateFieldsOf(t) {
   }).filter(Boolean);
 }
 function deliveryOf(t) {
-  if (t.deliveryManual) return { date: t.deliveryManual, src: 'manual' };
+  return t.deliveryManual ? { date: t.deliveryManual, src: 'manual' } : zdDelivery(t);
+}
+function zdDelivery(t) {
   const p = dateFieldsOf(t).find(x => /cierre del proyecto|cierre al cliente|fecha de cierre$|fecha de entrega$|entrega del proyecto|entrega al cliente|fecha de cierre$/.test(norm(x.title)));
   return p ? { date: p.date, src: 'zendesk', title: p.title } : null;
 }
 const openTickets = () => Object.values(S.tickets).filter(t => !t.zdClosed);
-const missingDelivery = types => openTickets().filter(t => (!types.length || types.includes(t.type)) && !deliveryOf(t)).sort((a, b) => (a.client || '').localeCompare(b.client || '') || a.id - b.id);
+const missingDelivery = types => openTickets().filter(t => (!types.length || types.includes(kindOf(t))) && !deliveryOf(t)).sort((a, b) => (a.client || '').localeCompare(b.client || '') || a.id - b.id);
 function askDateMessage(list) {
   const first = (S.settings.dateOwner || 'Giancarlo').split(' ')[0];
-  return `Hola ${first}, ¿me ayudas con la fecha de cierre de estos proyectos? Aún no la tenemos registrada:\n\n${list.map(t => `- #${t.id} · ${t.client || '-'} · ${tplVars(t).asunto}`).join('\n')}\n\nGracias.`;
+  return `Hola ${first}, ¿me ayudas con la fecha de cierre de estos proyectos? Aún no la tenemos registrada:\n\n${list.map(t => `- ${esc(tRef(t))} · ${t.client || '-'} · ${tplVars(t).asunto}`).join('\n')}\n\nGracias.`;
 }
 /* Convierte solas las fechas que aparecen en Zendesk/Slack en recordatorios */
 function autoDates(t) {
@@ -603,7 +615,7 @@ function alertOnce(key, tid, kind, text) {
 }
 function dueAlerts(t, text, due, key, label) {
   const diff = (parseDue(due) - new Date()) / 60000;
-  const tag = `#${t.id}`;
+  const tag = `${esc(tRef(t))}`;
   if (diff < 0) alertOnce(key + ':over', t.id, 'vence', `${tag} · ${label} vencido (${fmtDue(due)}): ${trunc(text, 80)}`);
   else if (diff <= S.settings.leadMin) alertOnce(key + ':soon', t.id, 'vence', `${tag} · ${label} vence pronto (${fmtDue(due)}): ${trunc(text, 80)}`);
   else if (diff <= 1440) alertOnce(key + ':d1', t.id, 'vence', `${tag} · ${label} vence en menos de 24 h (${fmtDue(due)}): ${trunc(text, 80)}`);
@@ -612,7 +624,7 @@ function tick() {
   autoCloseCheck();
   const now = new Date();
   for (const t of Object.values(S.tickets)) {
-    if (t.readyToClose) alertOnce(`close:${t.id}`, t.id, 'cierre', `#${t.id} terminó (${t.zdClosed ? 'Zendesk cerrado' : 'canal de Slack archivado'}). Genera el resumen final y archívalo.`);
+    if (t.readyToClose) alertOnce(`close:${t.id}`, t.id, 'cierre', `${esc(tRef(t))} terminó (${t.zdClosed ? 'Zendesk cerrado' : 'canal de Slack archivado'}). Genera el resumen final y archívalo.`);
     (t.reminders || []).filter(r => !r.done && r.due).forEach(r => dueAlerts(t, r.text, r.due, 'rem:' + r.id, 'Recordatorio'));
     openSteps(t).filter(s => s.due).forEach(s => dueAlerts(t, s.text, s.due, 'step:' + s.id, s.type === 'pendiente' ? 'Pendiente' : 'Siguiente paso'));
     (t.plan || []).filter(p => !p.done && (p.end || p.start)).forEach(p => dueAlerts(t, p.text, p.end || p.start, 'plan:' + p.id, KIND_LABEL[p.kind] || 'Plan'));
@@ -621,16 +633,16 @@ function tick() {
     if (dv) {
       dueAlerts(t, t.subject, dv.date, `deliv:${t.id}:${dv.date}`, 'Entrega');
       const dl = (parseDue(dv.date) - now) / 864e5;
-      if (dl > 1 && dl <= 7) alertOnce(`deliv7:${t.id}:${dv.date}`, t.id, 'vence', `#${t.id} · la entrega es el ${fmtDue(dv.date)} (en ${Math.ceil(dl)} días)`);
+      if (dl > 1 && dl <= 7) alertOnce(`deliv7:${t.id}:${dv.date}`, t.id, 'vence', `${esc(tRef(t))} · la entrega es el ${fmtDue(dv.date)} (en ${Math.ceil(dl)} días)`);
     } else if (t.dateAsked) {
       const dd = (Date.now() - t.dateAsked) / 864e5;
-      if (dd >= S.settings.staleDays) alertOnce(`dateask:${t.id}:${Math.floor(dd / S.settings.staleDays)}`, t.id, 'seguimiento', `#${t.id} · sigue sin fecha de cierre (se la pediste a ${S.settings.dateOwner} hace ${Math.floor(dd)} día(s))`);
+      if (dd >= S.settings.staleDays) alertOnce(`dateask:${t.id}:${Math.floor(dd / S.settings.staleDays)}`, t.id, 'seguimiento', `${esc(tRef(t))} · sigue sin fecha de cierre (se la pediste a ${S.settings.dateOwner} hace ${Math.floor(dd)} día(s))`);
     }
     const l = lastPublic(t);
-    if (l && l.side === 'cliente' && clientWaiting(t)) alertOnce(`reply:${t.id}:${l.id}`, t.id, 'responder', `#${t.id} · el cliente escribió (${l.author}) y aún no hay respuesta de Inference`);
+    if (l && l.side === 'cliente' && clientWaiting(t)) alertOnce(`reply:${t.id}:${l.id}`, t.id, 'responder', `${esc(tRef(t))} · el cliente escribió (${l.author}) y aún no hay respuesta de Inference`);
     if (l && l.side === 'inference' && statusOf(t) === 'Esperando cliente') {
       const days = (Date.now() - new Date(l.at)) / 864e5;
-      if (days >= S.settings.staleDays) alertOnce(`stale:${t.id}:${l.id}:${Math.floor(days / S.settings.staleDays)}`, t.id, 'seguimiento', `#${t.id} · sin respuesta del cliente hace ${Math.floor(days)} día(s). Toca hacer seguimiento.`);
+      if (days >= S.settings.staleDays) alertOnce(`stale:${t.id}:${l.id}:${Math.floor(days / S.settings.staleDays)}`, t.id, 'seguimiento', `${esc(tRef(t))} · sin respuesta del cliente hace ${Math.floor(days)} día(s). Toca hacer seguimiento.`);
     }
   }
   gapDigest();
@@ -725,6 +737,9 @@ async function refreshTicket(id, notify) {
   t.slackName = String(d.ticket.slackName || t.slackName || '');
   t.tags = d.ticket.tags || t.tags; t.fields = d.ticket.custom_fields || t.fields; t.subject = d.ticket.subject || t.subject;
   t.requesterId = d.ticket.requester_id; t.assigneeId = d.ticket.assignee_id;
+  // El formulario puede cambiar en Zendesk después de creado el ticket (de Evolutivo a Soporte, por ejemplo).
+  const form = C.forms.find(f => f.id === d.ticket.ticket_form_id);
+  if (form) { const was = t.formName; t.formId = form.id; t.formName = form.name; t.type = typeOf(form.name, t.subject); if (was && was !== form.name) auditTicket(t, 'Cambió el formulario en Zendesk', `${was} → ${form.name}`); }
   if (!t.client) t.client = clientFrom(d.ticket);
   t.zdClosed = ['solved', 'closed', 'deleted'].includes(d.ticket.status);
   t.readyToClose = t.zdClosed || !!t.slackArchived;
@@ -738,7 +753,7 @@ async function refreshTicket(id, notify) {
 /* ---------- sincronización Slack ---------- */
 function isSlackOnlyApproved(channelId) {
   const id = String(channelId || '');
-  if (!id) return false;
+  if (!id || slackDone(S.tickets[slackOnlyRecordId(id)])) return false;
   if (isAdmin()) {
     return (S.slackNoTicket || []).map(String).includes(id)
       || (C.channels || []).some(c => String(c.id) === id && c.approvedAsSlackTicket === true);
@@ -807,8 +822,8 @@ async function syncSlack(force = false) {
       C.slackUserToken = ch.userToken === true; C.slackUserErr = ch.userError || '';
       if (!/^6\./.test(ch.workerVersion || '')) {
         UI.slackErr = ch.workerVersion
-          ? `La URL configurada responde con Worker ${ch.workerVersion}. Despliega el Worker v6.3.0 para separar las cuentas PM Hub de las identidades Slack; conserva los tokens y la configuración actual.`
-          : 'El Worker no informa su versión. Despliega worker.js v6.3.0; conserva los tokens y la configuración actual.';
+          ? `La URL configurada responde con Worker ${ch.workerVersion}. Despliega el Worker v6.6.0 para separar las cuentas PM Hub de las identidades Slack; conserva los tokens y la configuración actual.`
+          : 'El Worker no informa su versión. Despliega worker.js v6.6.0; conserva los tokens y la configuración actual.';
       } else UI.slackErr = '';
 
       autoLink();
@@ -824,7 +839,7 @@ async function syncSlack(force = false) {
         const space = (S.slackSpaces || {})[id] || {};
         const client = slackSpaceClient(space, prior, channel);
         const alreadyLinked = Object.values(S.tickets || {}).some(t => !isSlackOnlyRecord(t) && String(t.slackId || '') === id) || !!(channel && channel.linkedToZendesk);
-        if (channel && channel.is_member === true && client && !alreadyLinked) {
+        if (channel && channel.is_member === true && client && !alreadyLinked && !slackDone(prior)) {
           const title = slackSpaceTitle(space, prior, channel);
           S.slackSpaces[id] = { ...space, clients: [client], ...(title ? { title } : {}), active: true };
           const wasMissing = !prior || !isSlackOnlyRecord(prior) || prior.slackOnlyActive === false;
@@ -930,7 +945,7 @@ async function refreshSlack(t) {
   const fresh = msgs.filter(m => parseFloat(m.ts) > parseFloat(last));
   if (last !== '0' && fresh.length) {
     const l = fresh.reduce((latest, m) => parseFloat(m.ts) > parseFloat(latest.ts) ? m : latest, fresh[0]);
-    alertOnce(`slack:${t.id}:${newest}`, t.id, 'avance', `Slack #${t.id} · ${fresh.length} mensaje(s) nuevo(s). ${l.user}: ${trunc(l.text, 90)}`);
+    alertOnce(`slack:${t.id}:${newest}`, t.id, 'avance', `Slack ${esc(tRef(t))} · ${fresh.length} mensaje(s) nuevo(s). ${l.user}: ${trunc(l.text, 90)}`);
   }
   const prior = Array.isArray(C.slack[t.id]) ? C.slack[t.id].map(m => {
     const oldUser = String(m.user || '');
@@ -979,7 +994,7 @@ function startTimers() {
     TM.zd = setInterval(() => isAdmin() ? syncZendesk(false) : syncAll(false, false), isAdmin() ? zdPoll : Math.max(45000, zdPoll));
   }
   TM.tk = setInterval(tick, 60000);
-  if (hasDb()) TM.sh = setInterval(pollRev, 20000);
+  if (hasDb()) { TM.sh = setInterval(pollRev, 20000); crLoad(); }
   else if (canSyncShared() && isAdmin()) TM.sh = setInterval(() => syncShared(), 45000);
   if (canReadSlackData()) TM.sl = setInterval(() => syncSlack(false), Math.max(60, Math.min(900, Number(S.settings.slackPollSec) || 120)) * 1000);
   // Sin temporizador de IA: cada consulta requiere una acción explícita.
@@ -1003,7 +1018,7 @@ function ctxTicket(t, maxZ = 7000, maxS = 5000) {
   }
   const reg = openSteps(t).map((x, i) => `- [${i + 1}] (${x.type}, ${x.owner}${x.who ? ', encargado ' + x.who : ''}${x.due ? ', vence ' + fmtDue(x.due) : ''}) ${x.text}`).join('\n') || '(ninguno)';
   const fz = zdItems(t).map(i => `${i.title}: ${i.start}${i.end !== i.start ? ' → ' + i.end : ''}`).join('; ') || '(ninguna)', dvv = deliveryOf(t);
-  return `TICKET #${t.id} (${TYPES[t.type]}) — ${t.subject}\nCliente: ${t.client || '?'} | Estado Zendesk: ${t.zdStatus} | Estado interno: ${statusOf(t)}\nFecha de cierre: ${dvv ? dvv.date : 'SIN FECHA'} | Hitos y entregas en Zendesk: ${fz}\nPendientes ya registrados (numerados):\n${reg}\n\n=== ZENDESK (comentarios recientes; CLIENTE = lado del cliente, INFERENCE = nuestro equipo) ===\n${z || '(sin datos)'}\n=== SLACK interno del equipo (canal ${t.slackName || 'no vinculado'}) ===\n${s || '(sin datos)'}`;
+  return `TICKET ${esc(tRef(t))} (${kindName(t)}) — ${t.subject}\nCliente: ${t.client || '?'} | ${isSlackOnlyRecord(t) ? `Origen: solo Slack, sin ticket de Zendesk | Solicitante: ${t.contact || '?'} | Responsable: ${t.lead || '?'}` : 'Estado Zendesk: ' + t.zdStatus} | Estado interno: ${statusOf(t)}\nFecha de cierre: ${dvv ? dvv.date : 'SIN FECHA'} | Hitos y entregas en Zendesk: ${fz}\nPendientes ya registrados (numerados):\n${reg}\n\n=== ZENDESK (comentarios recientes; CLIENTE = lado del cliente, INFERENCE = nuestro equipo) ===\n${z || '(sin datos)'}\n=== SLACK interno del equipo (canal ${t.slackName || 'no vinculado'}) ===\n${s || '(sin datos)'}`;
 }
 const ITEM = '{"texto":"","responsable":"cliente|inference","vence":"YYYY-MM-DD o null","area":"área que lo ejecuta o vacío","encargado":"persona encargada si se menciona o vacío"}';
 const SCHEMA_TICKET = `Esquema JSON: {"estado":"En Inference|Listo para Tecnología|En Tecnología|Esperando cliente|Esperando proveedor|En pruebas|En espera|Bloqueado|Cerrado","resumen":"situación actual, máximo 4 líneas","ultimo_avance":"qué cambió recientemente","siguientes_pasos":[${ITEM}],"pendientes":[${ITEM}],"fechas":[{"fecha":"YYYY-MM-DD","hora":"HH:MM o null","texto":"qué ocurre","fuente":"zendesk|slack"}],"alertas":["riesgos o alertas"],"faltantes":["información necesaria para avanzar"],"admin_recommendation":{"decision":"qué harías como PM y por qué","next_action":"acción concreta para el administrador","questions":["preguntas que debe resolver el PM"],"risks":["riesgos a vigilar"]},"message_to_share":"mensaje breve en primera persona, listo para enviar al equipo o cliente, sin mencionar IA","respuestas":[{"titulo":"Breve","texto":"respuesta concisa al cliente, en primera persona y sin firma"},{"titulo":"Solicitando información","texto":"preguntas concretas en primera persona"}]}. No marques nada como realizado. No crees fechas ni tareas; solo sugiérelas. En cada paso indica responsable cliente o inference y, si existe, área y encargado.`;
@@ -1032,7 +1047,7 @@ async function summarizeMeeting(tid, mid) {
     let notes = m.transcript.trim();
     if (notes.length > 18000) notes = notes.slice(0, 18000) + '\n\n[Transcripción recortada para limitar el consumo de IA. Revisa el texto completo en la ficha.]';
     m.busy = 'Generando resumen…'; render();
-    const related = isClientMeeting ? Object.values(S.tickets).filter(x => norm(x.client) === norm(client)).slice(0, 12).map(x => `#${x.id} · ${x.subject} · ${TYPES[x.type]} · ${statusOf(x)}`).join('\n') : '';
+    const related = isClientMeeting ? Object.values(S.tickets).filter(x => norm(x.client) === norm(client)).slice(0, 12).map(x => `#${x.id} · ${x.subject} · ${kindName(x)} · ${statusOf(x)}`).join('\n') : '';
     const context = isClientMeeting ? `CLIENTE: ${client}\nTICKETS RELACIONADOS:\n${related || '(no hay tickets vinculados en la vista actual)'}` : ctxTicket(t, 3000, 2000);
     const user = `Hoy es ${todayStr()}. La reunión fue el ${m.date}.\n\nContexto:\n${context}\n\n=== TRANSCRIPCIÓN / NOTAS DE LA REUNIÓN ===\n${notes}\n\n${SCHEMA_MEET}`;
     m.summary = parseJSON(await ai(SYS, user, { tries: 1 }));
@@ -1145,7 +1160,7 @@ function tplVars(t) {
   const minuta = sm ? [sm.resumen || '', (sm.decisiones || []).length ? '\nAcuerdos:\n' + sm.decisiones.map(x => '- ' + x).join('\n') : ''].join('').trim() : '(agrega aquí lo conversado)';
   const u = C.users[t.requesterId];
   return {
-    ticket: isSlackOnlyRecord(t) ? `Solo Slack · #${t.slackName || ''}` : (t.ticketNo || t.id), asunto: String(t.subject || '').replace(/^\s*\[[^\]]+\]\s*/, '').replace(/^Ticket\s*#?\d+\s*-\s*/i, ''), cliente: t.client || '', contacto: ((u && u.name) || '').split(' ')[0] || '',
+    ticket: isSlackOnlyRecord(t) ? tRef(t) : (t.ticketNo || t.id), asunto: String(t.subject || '').replace(/^\s*\[[^\]]+\]\s*/, '').replace(/^Ticket\s*#?\d+\s*-\s*/i, ''), cliente: t.client || '', contacto: ((u && u.name) || contactName(t) || '').split(' ')[0] || '',
     estado: statusOf(t), resumen: (t.ai && t.ai.data.resumen) || '',
     siguientes_pasos: bullets(open.filter(s => s.type === 'siguiente').map(s => ({ ...s, text: `${s.text} [${OWN[s.owner]}]` }))),
     pendientes_cliente: bullets(open.filter(s => s.owner === 'cliente')), pendientes_inference: bullets(open.filter(s => s.owner === 'inference')),
@@ -1164,14 +1179,15 @@ function buildFinalSummary(t, auto) {
   const reun = (t.meetings || []).map(m => `- ${m.date} · ${m.title}${m.summary && m.summary.resumen ? ': ' + trunc(m.summary.resumen, 240) : ''}`);
   const alertas = a && Array.isArray(a.alertas) ? a.alertas.map(x => '- ' + x) : [];
   const fin = sm || (lp ? `Último mensaje público (${fmtTS(lp.at)}, ${lp.author}): ${trunc(lp.body, 420)}` : '(sin resumen: edítalo antes de guardar)');
-  return `# #${t.id} — ${t.subject}\nCliente: ${t.client || '-'} · Tipo: ${TYPES[t.type]} · Creado: ${(t.createdAt || '').slice(0, 10)} · Cerrado: ${isoDay(new Date())}${tn ? ' · Responsable técnico: ' + tn : ''}\n${auto ? `Cierre automático: Zendesk «${t.zdStatus}» y canal de Slack archivado${t.slackName ? ' (#' + t.slackName + ')' : ''}.\n` : ''}\n## Resumen final\n${fin}\n\n## Hitos y entregables\n${list(hitos)}\n\n## Actividades completadas\n${list(hechos)}\n\n## Pendientes residuales\n${list(abiertos)}\n\n## Reuniones\n${list(reun)}\n\n## Riesgos y aprendizajes (último análisis)\n${list(alertas)}\n\n## Notas\n${(t.notes || '').trim() || '-'}\n`;
+  return `# ${esc(tRef(t))} — ${t.subject}\nCliente: ${t.client || '-'} · Tipo: ${kindName(t)} · Creado: ${(t.createdAt || '').slice(0, 10)} · Cerrado: ${isoDay(new Date())}${tn ? ' · Responsable técnico: ' + tn : ''}\n${auto ? `Cierre automático: Zendesk «${t.zdStatus}» y canal de Slack archivado${t.slackName ? ' (#' + t.slackName + ')' : ''}.\n` : ''}\n## Resumen final\n${fin}\n\n## Hitos y entregables\n${list(hitos)}\n\n## Actividades completadas\n${list(hechos)}\n\n## Pendientes residuales\n${list(abiertos)}\n\n## Reuniones\n${list(reun)}\n\n## Riesgos y aprendizajes (último análisis)\n${list(alertas)}\n\n## Notas\n${(t.notes || '').trim() || '-'}\n`;
 }
 function archiveTicket(tid, o = {}) {
   const t = S.tickets[tid]; if (!t) return;
-  keepKpiItems(t);
+  if (!isSlackOnlyRecord(t)) keepKpiItems(t);
   let text = o.text || buildFinalSummary(t, !!o.auto);
   const stamp = o.auto ? `— Cierre automático (sin IA) · ${fmtTS(Date.now())}` : `— Firmado: ${prettyUser(meName())} · ${fmtTS(Date.now())}`;
   if (!/^— (Firmado|Cierre automático)/m.test(text)) text = text.replace(/\s+$/, '') + '\n\n' + stamp + '\n';
+  if (isSlackOnlyRecord(t)) return slackClose(t, text);
   S.archive.unshift({ id: tid, subject: t.subject, client: t.client, type: t.type, closedAt: new Date().toISOString(), summary: text, by: o.auto ? 'auto' : meName() });
   (S.gone = S.gone || {})[tid] = Date.now();
   S.log = (S.log || []).concat(mkLog(tid, o.auto ? 'Sistema' : meName(), o.reason === 'purge' ? 'quitó el ticket (cerrado en Zendesk) y archivó sus notas' : o.auto ? 'cerró y archivó el ticket solo (Zendesk cerrado + canal de Slack archivado)' : 'archivó el ticket')).slice(-200);
@@ -1199,6 +1215,7 @@ function autoCloseCheck() {
   if (!configured() || !canEdit()) return;
   const wait = Math.max(0, +S.settings.autoCloseMin || 0) * 60000, now = Date.now(), arch = [], purge = [];
   for (const t of Object.values(S.tickets)) {
+    if (isSlackOnlyRecord(t)) continue;   // sin Zendesk no hay cierre automático
     const zc = !zdOpen(t);
     const act = !zc || UI.busy['close' + t.id] ? '' : (S.settings.autoClose && t.zdStatus !== 'deleted' && t.slackArchivedReal) ? 'arch' : S.settings.purgeClosed ? 'purge' : '';
     if (!act) { if (t.closeSeen) delete t.closeSeen; continue; }
@@ -1208,7 +1225,7 @@ function autoCloseCheck() {
   if (!arch.length && !purge.length) return;
   arch.forEach(id => {
     const t = S.tickets[id];
-    archiveTicket(id, S.settings.autoCloseSummary === false && t ? { auto: true, text: `# #${t.id} — ${t.subject}\nCliente: ${t.client || '-'} · Tipo: ${TYPES[t.type]} · Cerrado: ${isoDay(new Date())}\nCierre automático: Zendesk «${t.zdStatus}» y canal de Slack archivado.\n\nArchivado sin resumen.` } : { auto: true });
+    archiveTicket(id, S.settings.autoCloseSummary === false && t ? { auto: true, text: `# ${esc(tRef(t))} — ${t.subject}\nCliente: ${t.client || '-'} · Tipo: ${kindName(t)} · Cerrado: ${isoDay(new Date())}\nCierre automático: Zendesk «${t.zdStatus}» y canal de Slack archivado.\n\nArchivado sin resumen.` } : { auto: true });
   });
   purge.forEach(purgeTicket);
   if (purge.length) toast(`Se quitaron ${purge.length} ticket(s) que ya no están abiertos en Zendesk`);
@@ -1219,7 +1236,7 @@ function closeAndArchive(tid) {
   openFinalModal(tid, buildFinalSummary(t, false));
 }
 function openFinalModal(tid, sum) {
-  openModal(`<h2>Resumen final · #${esc(tid)}</h2><p class="muted">Armado con lo que ya hay (análisis, pasos, reuniones y notas): no gasta IA. Edítalo si hace falta; al guardar queda firmado con tu nombre. Se archiva este resumen y se borran del navegador los pendientes, reuniones, notas y mensajes del ticket.</p><textarea id="sumText" style="min-height:320px">${esc(sum)}</textarea><div class="row sp" style="margin-top:12px"><button class="btn" data-act="closeModal">Cancelar</button><div class="row">${isAdmin() ? `<button class="btn" data-act="finalAI" data-id="${esc(tid)}" title="Gasta 1 llamada de IA">${ic('spark')} Redactar con IA</button>` : ''}<button class="btn" data-act="copyEl" data-el="sumText">${ic('copy')} Copiar</button><button class="btn pri" data-act="confirmArchive" data-id="${esc(tid)}">Firmar, archivar y borrar datos</button></div></div>`);
+  openModal(`<h2>Resumen final · ${esc(tRef(S.tickets[tid] || { id: tid }))}</h2><p class="muted">Armado con lo que ya hay (análisis, pasos, reuniones y notas): no gasta IA. Edítalo si hace falta; al guardar queda firmado con tu nombre. ${isSlackOnlyRecord(S.tickets[tid]) ? 'El ticket sale de las listas y se puede reabrir desde «Archivo de cierres».' : 'Se archiva este resumen y se borran del navegador los pendientes, reuniones, notas y mensajes del ticket.'}</p><textarea id="sumText" style="min-height:320px">${esc(sum)}</textarea><div class="row sp" style="margin-top:12px"><button class="btn" data-act="closeModal">Cancelar</button><div class="row">${isAdmin() ? `<button class="btn" data-act="finalAI" data-id="${esc(tid)}" title="Gasta 1 llamada de IA">${ic('spark')} Redactar con IA</button>` : ''}<button class="btn" data-act="copyEl" data-el="sumText">${ic('copy')} Copiar</button><button class="btn pri" data-act="confirmArchive" data-id="${esc(tid)}">${isSlackOnlyRecord(S.tickets[tid]) ? 'Firmar y archivar' : 'Firmar, archivar y borrar datos'}</button></div></div>`);
 }
 async function finalAI(tid) {
   const t = S.tickets[tid]; if (!t) return;
@@ -1228,15 +1245,16 @@ async function finalAI(tid) {
   try {
     const user = `Hoy es ${todayStr()}. El ticket terminó. Genera el RESUMEN FINAL para archivo.\n\n${ctxTicket(t, 6000, 4000)}\n\nReuniones: ${(t.meetings || []).map(m => m.date + ': ' + ((m.summary && m.summary.resumen) || '')).join(' | ') || 'ninguna'}\n\nEsquema JSON: {"resumen_final":"qué se pidió, qué se hizo y cómo terminó (máx 8 líneas)","hitos":["..."],"pendientes_residuales":["lo que quedó abierto, si hubo"],"aprendizajes":["..."]}`;
     const d = parseJSON(await ai(SYS, user));
-    const sum = `# #${t.id} — ${t.subject}\nCliente: ${t.client || '-'} · Tipo: ${TYPES[t.type]} · Creado: ${(t.createdAt || '').slice(0, 10)} · Cerrado: ${isoDay(new Date())}\n\n## Resumen final\n${d.resumen_final || ''}\n\n## Hitos\n${(d.hitos || []).map(x => '- ' + x).join('\n') || '-'}\n\n## Pendientes residuales\n${(d.pendientes_residuales || []).map(x => '- ' + x).join('\n') || '-'}\n\n## Aprendizajes\n${(d.aprendizajes || []).map(x => '- ' + x).join('\n') || '-'}\n`;
+    const sum = `# ${esc(tRef(t))} — ${t.subject}\nCliente: ${t.client || '-'} · Tipo: ${kindName(t)} · Creado: ${(t.createdAt || '').slice(0, 10)} · Cerrado: ${isoDay(new Date())}\n\n## Resumen final\n${d.resumen_final || ''}\n\n## Hitos\n${(d.hitos || []).map(x => '- ' + x).join('\n') || '-'}\n\n## Pendientes residuales\n${(d.pendientes_residuales || []).map(x => '- ' + x).join('\n') || '-'}\n\n## Aprendizajes\n${(d.aprendizajes || []).map(x => '- ' + x).join('\n') || '-'}\n`;
     openFinalModal(tid, sum);
   } catch (e) { toast('No se pudo generar el resumen con IA: ' + e.message, 'err'); }
   finally { UI.busy['close' + tid] = false; }
 }
 function confirmArchive(tid) {
   const el = $('#sumText'); if (!el) return;
+  const ref = tRef(S.tickets[tid] || { id: tid });
   archiveTicket(tid, { text: el.value });
-  closeModal(); render(); toast(`#${tid} archivado`);
+  closeModal(); render(); toast(`${ref} archivado`);
 }
 
 /* =====================================================================
@@ -1292,7 +1310,7 @@ function zdItems(t) {
 }
 /* Lista unificada: Zendesk + plan manual + pasos de Seguimiento con fecha */
 function ticketItems(t, includeUnscheduled = false) {
-  const out = zdItems(t), dv = deliveryOf(t), overrides = t.ganttOverrides || {};
+  const dv = deliveryOf(t), zc = dv && dv.src === 'manual' && zdDelivery(t), out = zdItems(t).filter(x => !zc || x.id !== `zd:${t.id}:${norm(zc.title)}`), overrides = t.ganttOverrides || {};
   if (dv && dv.src === 'manual') out.push({ id: 'man:' + t.id, kind: 'entregable', title: 'Cierre del proyecto', start: dv.date || '', end: dv.date || '', area: 'Proyectos', who: '', done: false, src: 'manual', main: true });
   (t.plan || []).forEach(p => out.push({
     id: p.id, kind: p.kind || 'tarea', title: p.text, start: p.start || p.end || '', end: p.end || p.start || '',
@@ -1305,7 +1323,7 @@ function ticketItems(t, includeUnscheduled = false) {
     done: !!p.done, status: p.status || '', order: Number(p.order || 0), updatedBy:p.updatedBy||'', updatedAt:p.updatedAt||0, doneAt:p.doneAt||0, src: 'plan'
   }));
   (t.steps || []).forEach(s => {
-    const e = s.due ? s.due.slice(0, 10) : '';
+    const e = dueSplit(s.due).date;
     out.push({
       id: s.id, kind: 'tarea', title: s.text, start: (s.start || e || '').slice(0, 10), end: e,
       area: s.area || '', who: s.who || '', assignedUser: s.assignedUser || s.assignedTo || s.assigneeUser || '',
@@ -1349,7 +1367,7 @@ const calMissTypes = () => UI.cal.types.length ? UI.cal.types : ['pry'];
 function calEvents(f) {
   const ev = [];
   for (const t of openTickets()) {
-    if (f.types.length && !f.types.includes(t.type)) continue;
+    if (f.types.length && !f.types.includes(kindOf(t))) continue;
     for (const i of ticketItems(t)) {
       if (f.area && i.area !== f.area) continue;
       if (f.who && i.who !== f.who) continue;
@@ -1459,7 +1477,7 @@ function repEstado(t) {
   const dev = zdItems(t).find(i => /desarroll/.test(norm(i.title)));
   if (dev) { if (dev.start <= td && dev.end >= td) return 'En desarrollo'; if (dev.end < td) return 'En evaluación'; }
   if (st === 'En pruebas' || st === 'Esperando cliente' || st === 'En espera') return 'En evaluación';
-  return t.type === 'pry' && !dev ? 'En evaluación' : 'En desarrollo';
+  return kindOf(t) === 'pry' && !dev ? 'En evaluación' : 'En desarrollo';
 }
 function statusClients() {
   const names = [
@@ -1478,7 +1496,7 @@ function statusList() {
   if (!s.closed) list = list.filter(t => t.manualStatus
     ? !['Cerrado', 'Finalizado'].includes(repEstado(t))
     : !t.zdClosed);
-  if (s.types.length) list = list.filter(t => s.types.includes(t.type));
+  if (s.types.length) list = list.filter(t => s.types.includes(kindOf(t)));
   return { cl, list: list.sort((a, b) => {
     const an = String(a.ticketNo || a.id), bn = String(b.ticketNo || b.id);
     return an.localeCompare(bn, 'es', { numeric: true, sensitivity: 'base' });
@@ -1540,7 +1558,7 @@ const UI = {
 const homeRoute = () => canViewModule('home') ? 'home' : routeForModule((PM_MODULES.find(x => canViewModule(x.id)) || { id: 'inbox' }).id);
 function go(v, id) {
   if (!isAdmin() && v === 'tickets') { UI.route = { v: 'myTickets', id: 'all' }; UI.bell = false; render(); return; }
-  if (!isAdmin() && ['slack','slackSearch'].includes(v)) { UI.route = { v: 'myTickets', id: 'all' }; UI.bell = false; render(); return toast('Los canales Slack se administran únicamente desde la cuenta administradora. Tus requerimientos están en Mis tickets.'); }
+  if (!isAdmin() && v === 'slack') { UI.route = { v: 'myTickets', id: 'all' }; UI.bell = false; render(); return toast('Los canales Slack se administran únicamente desde la cuenta administradora. Tus requerimientos están en Mis tickets.'); }
   if (v === 'ticket' && !canOpenTicket(id)) { toast('Este ticket no está disponible: debes pertenecer a su canal de Slack.', 'err'); return; }
   if (!canViewModule(moduleForRoute(v)) && !(v === 'ticket' && canOpenTicket(id))) {
     toast(`No tienes acceso al módulo ${moduleLabel(moduleForRoute(v))}.`, 'err');
@@ -1552,6 +1570,7 @@ function go(v, id) {
   if (v === 'inbox') { UI.inbox.id = 0; UI.inbox.cur = null; UI.inbox.list = null; }
   if (v === 'slack' || v === 'slackSearch') { UI.slackView.tab = 'channels'; UI.slackView.selected = ''; UI.slackView.detail = null; UI.slackView.loading = false; UI.slackErr = ''; }
   if (v === 'ticket' && !UI.tabs.includes(id)) UI.tabs.push(id);
+  if (v === 'slackSearch') crOpen();
   render();
 }
 let pendingRender = false;
@@ -1607,18 +1626,18 @@ function railHTML() {
     { v: 'pending', icon: 'check', label: 'Pendientes', group: 'Seguimiento' },
     { v: 'ganttUser', icon: 'user', label: 'Gantt por usuario', group: 'Seguimiento' },
     { v: 'tickets', icon: 'file', label: 'Tickets por cliente', group: 'Seguimiento' },
-    { v: 'slackSearch', icon: 'search', label: 'Todos los canales', group: 'Slack' },
+    { v: 'slackSearch', icon: 'search', label: isAdmin() ? 'Todos los canales' : 'Canales de Slack', group: isAdmin() ? 'Slack' : '', n: isAdmin() ? crPending().length : 0 },
     { v: 'slack', icon: 'hash', label: 'Tickets solo en Slack', group: 'Slack' },
     { v: 'templates', icon: 'file', label: 'Plantillas', group: 'Recursos' },
     { v: 'archive', icon: 'archive', label: 'Archivo', group: 'Recursos' },
     { v: 'team', icon: 'users', label: 'Equipo y accesos', group: 'Administración' },
     { v: 'teamActivity', icon: 'clock', label: 'Actividad del equipo', group: 'Administración' },
     { v: 'teamAudit', icon: 'shield', label: 'Auditoría', group: 'Administración' },
-  ].filter(x => (isAdmin() || !['slackSearch','slack','tickets','ganttUser'].includes(x.v)) && canViewModule(moduleForRoute(x.v)));
-  const link = x => `<button class="nav-link ${r === x.v ? 'on' : ''}" data-act="nav" data-v="${x.v}" title="${x.label}" ${r === x.v ? 'aria-current="page"' : ''}>${ic(x.icon, 18)}<span>${x.label}</span></button>`;
+  ].filter(x => (isAdmin() || !['slack','tickets','ganttUser'].includes(x.v)) && canViewModule(moduleForRoute(x.v)));
+  const link = x => `<button class="nav-link ${r === x.v ? 'on' : ''}" data-act="nav" data-v="${x.v}" title="${x.label}" ${r === x.v ? 'aria-current="page"' : ''}>${ic(x.icon, 18)}<span>${x.label}</span>${x.n ? `<b class="nav-n">${x.n}</b>` : ''}</button>`;
   const more = nav.filter(x => x.group), inMore = more.some(x => x.v === r), openMore = UI.navMore || inMore;
   let last = '';
-  const links = nav.filter(x => !x.group).map(link).join('') + (more.length ? `<button class="nav-link nav-more" data-act="navMore" aria-expanded="${openMore}" title="Más herramientas">${ic('chev', 18)}<span>Más herramientas</span></button>${openMore ? more.map(x => { const g = x.group !== last ? `<div class="nav-group">${x.group}</div>` : ''; last = x.group; return g + link(x); }).join('') : ''}` : '');
+  const links = nav.filter(x => !x.group).map(link).join('') + (more.length ? `<button class="nav-link nav-more" data-act="navMore" aria-expanded="${openMore}" title="Más herramientas">${ic('chev', 18)}<span>Más herramientas</span>${!openMore && more.some(x => x.n) ? `<b class="nav-n">${more.reduce((n, x) => n + (x.n || 0), 0)}</b>` : ''}</button>${openMore ? more.map(x => { const g = x.group !== last ? `<div class="nav-group">${x.group}</div>` : ''; last = x.group; return g + link(x); }).join('') : ''}` : '');
   const settings = canViewModule('settings') ? `<button class="nav-link compact ${r === 'settings' ? 'on' : ''}" data-act="nav" data-v="settings" title="Ajustes">${ic('settings', 18)}<span>Ajustes</span></button>` : '';
   return `<nav class="rail ${UI.railCollapsed ? 'collapsed' : ''}">
     <div class="brand-row"><div class="logo">PM</div><div class="brand-copy"><b>PM Hub</b><small>Gestión de proyectos</small></div><button class="rail-toggle" data-act="toggleRail" title="${UI.railCollapsed ? 'Expandir menú' : 'Ocultar menú'}" aria-label="${UI.railCollapsed ? 'Expandir menú' : 'Ocultar menú'}">${ic('chev', 15)}</button></div>
@@ -1735,7 +1754,7 @@ function portfolioView() {
         <div><b>${p.pendingAI}</b><small>Novedades IA</small></div>
       </div>
       <div class="portfolio-sync-details"><span><b>Zendesk:</b> ${esc(lastZD)}</span><span><b>Slack:</b> ${esc(lastSL)}</span></div>
-      <div class="portfolio-recent"><b>Últimos tickets</b>${p.recent.map(t => `<button class="portfolio-ticket" data-act="openTicket" data-id="${esc(t.id)}"><span>#${esc(t.id)}</span> ${esc(trunc(t.subject, 64))}</button>`).join('')}</div>
+      <div class="portfolio-recent"><b>Últimos tickets</b>${p.recent.map(t => `<button class="portfolio-ticket" data-act="openTicket" data-id="${esc(t.id)}"><span>${esc(tRef(t))}</span> ${esc(trunc(t.subject, 64))}</button>`).join('')}</div>
       <div class="row sp"><span class="muted sm">Última actividad: ${p.lastActivity ? esc(ago(p.lastActivity)) : 'sin actividad'}</span><button class="btn sm" data-act="portfolioOpenProject" data-client="${esc(p.name)}">Ver tickets</button></div>
     </article>`;
   }).join('');
@@ -1774,7 +1793,7 @@ function portfolioView() {
 }
 
 function ticketsView() {
-  const list = filterTickets(UI.fAll || {});
+  const list = filterTickets(UI.fAll || {}, true);
   const keys = ['tipo','num','asunto','cliente','estado','siguiente','vence','entrega','flags'];
   const cols = PCOLS.filter(c => keys.includes(c[0]));
   return `<div class="page"><div class="section-head"><div><h1>Tickets</h1><p class="lead">Consulta los tickets de los clientes a los que tienes acceso.</p></div><button class="btn" data-act="refresh">${ic('refresh', 14)} Actualizar</button></div>
@@ -1784,7 +1803,7 @@ function ticketsView() {
 }
 
 function globalGanttItems() {
-  const records = [...Object.values(S.tickets || {}), ...(S.statusManual || [])];
+  const records = [...Object.values(S.tickets || {}).filter(t => !slackDone(t)), ...(S.statusManual || [])];
   const out = [];
   records.forEach(t => {
     ticketItems(t, true).forEach((item, index) => {
@@ -1794,7 +1813,7 @@ function globalGanttItems() {
         ticketId: t.manualStatus ? '' : String(t.id),
         recordId: String(t.id),
         client: String(t.client || ''),
-        project: String(t.subject || (t.manualStatus ? 'Requerimiento manual' : `Ticket #${t.id}`)),
+        project: String(t.subject || (t.manualStatus ? 'Requerimiento manual' : `Ticket ${esc(tRef(t))}`)),
         sourceLabel: t.manualStatus ? 'Informe por cliente' : item.src === 'zendesk' ? 'Zendesk' : item.src === 'paso' ? 'Seguimiento' : item.src === 'plan' ? 'Plan del ticket' : item.src === 'manual' ? 'Fecha de cierre' : 'Ticket',
         order: Number(item.order || index + 1)
       });
@@ -1860,7 +1879,8 @@ function globalGanttUserView() {
   return globalGanttView('user', meName());
 }
 function globalGanttView(scope = 'all', targetUser = '') {
-  const allRaw = globalGanttItems().filter(x => scope !== 'user' || ganttAssignedTo(x, targetUser));
+  const outName = String(targetUser).startsWith('name:') ? targetUser.slice(5) : '';
+  const allRaw = globalGanttItems().filter(x => scope !== 'user' || (outName ? ganttWho(x).split(/\s*[,;/]\s*|\s+y\s+/).some(n => cmp(n) === cmp(outName)) : ganttAssignedTo(x, targetUser)));
   const mode = UI.globalGanttMode || 'date';
   const srcFilter = UI.globalGanttSource || 'all';
   const clientFilter = UI.globalGanttClient || '*';
@@ -1883,16 +1903,16 @@ function globalGanttView(scope = 'all', targetUser = '') {
       <td>${global ? `<input class="mini" data-ch="globalPlanField" data-id="${esc(p.id)}" data-k="client" value="${esc(p.client)}">` : esc(p.client || '—')}</td>
       <td>${global ? `<input class="mini" data-ch="globalPlanField" data-id="${esc(p.id)}" data-k="project" value="${esc(p.project)}">` : link}</td>
       <td>${global ? `<input class="mini" data-ch="globalPlanField" data-id="${esc(p.id)}" data-k="area" value="${esc(p.area)}">` : editableTicket ? `<input class="mini" data-ch="globalTicketItemField" data-id="${esc(p.recordId)}" data-item="${esc(p.id)}" data-k="area" value="${esc(p.area||'')}">` : esc(p.area||'—')}</td>
-      <td>${global ? `<input class="mini" data-ch="globalPlanField" data-id="${esc(p.id)}" data-k="who" value="${esc(p.who)}">` : editableTicket ? `<input class="mini" data-ch="globalTicketItemField" data-id="${esc(p.recordId)}" data-item="${esc(p.id)}" data-k="who" value="${esc(p.who||'')}">` : esc(p.who || 'Por asignar')}</td>
+      <td>${global ? `<input class="mini" data-ch="globalPlanField" data-id="${esc(p.id)}" data-k="who" value="${esc(p.who)}">` : editableTicket ? `<input class="mini" data-ch="globalTicketItemField" data-id="${esc(p.recordId)}" data-item="${esc(p.id)}" data-k="who" value="${esc(p.who||'')}">` : esc((outName && ganttWho(p)) || p.who || 'Por asignar')}</td>
       <td>${global && scope !== 'user' && canEditModule('gantt') ? `<select class="mini" data-ch="globalPlanField" data-id="${esc(p.id)}" data-k="assignedUser"><option value="">Sin asignar</option>${ganttUsers.map(u=>`<option value="${esc(u.user)}" ${String(p.assignedUser||'')===String(u.user)?'selected':''}>${esc(u.displayName||prettyUser(u.user))}</option>`).join('')}</select>` : editableTicket ? `<select class="mini" data-ch="globalTicketItemField" data-id="${esc(p.recordId)}" data-item="${esc(p.id)}" data-k="assignedUser"><option value="">Sin asignar</option>${ganttUsers.map(u=>`<option value="${esc(u.user)}" ${String(p.assignedUser||'')===String(u.user)?'selected':''}>${esc(u.displayName||prettyUser(u.user))}</option>`).join('')}</select>` : esc(p.assignedUser ? (ganttUsers.find(u=>u.user===p.assignedUser)?.displayName||prettyUser(p.assignedUser)) : '—')}</td>
-      <td>${global ? `<input type="date" class="mini" data-ch="globalPlanField" data-id="${esc(p.id)}" data-k="start" value="${esc(p.start)}">` : editableTicket ? `<input type="date" class="mini" data-ch="globalTicketItemField" data-id="${esc(p.recordId)}" data-item="${esc(p.id)}" data-k="start" value="${esc(p.start||'')}">` : esc(p.start ? fmtDue(p.start) : '—')}</td>
-      <td>${global ? `<input type="date" class="mini" data-ch="globalPlanField" data-id="${esc(p.id)}" data-k="end" value="${esc(p.end)}">` : editableTicket ? `<input type="date" class="mini" data-ch="globalTicketItemField" data-id="${esc(p.recordId)}" data-item="${esc(p.id)}" data-k="end" value="${esc(p.end||'')}">` : esc(p.end ? fmtDue(p.end) : '—')}</td>
+      <td>${global ? `<input type="date" class="mini" data-ch="globalPlanField" data-id="${esc(p.id)}" data-k="start" value="${esc(p.start)}">` : editableTicket ? `<input type="date" class="mini" data-ch="globalTicketItemField" data-id="${esc(p.recordId)}" data-item="${esc(p.id)}" data-k="start" value="${esc(p.start||'')}">` : scope==='user'&&isAdmin()?editBtn(p.global?'global':p.recordId,p.id,esc(p.start?fmtDue(p.start):'sin fecha'),'Cambiar fechas'):esc(p.start ? fmtDue(p.start) : '—')}</td>
+      <td>${global ? `<input type="date" class="mini" data-ch="globalPlanField" data-id="${esc(p.id)}" data-k="end" value="${esc(p.end)}">` : editableTicket ? `<input type="date" class="mini" data-ch="globalTicketItemField" data-id="${esc(p.recordId)}" data-item="${esc(p.id)}" data-k="end" value="${esc(p.end||'')}">` : scope==='user'&&isAdmin()?editBtn(p.global?'global':p.recordId,p.id,esc(p.end?fmtDue(p.end):'sin fecha'),'Cambiar fechas'):esc(p.end ? fmtDue(p.end) : '—')}</td>
       <td>${global ? `<select class="mini" data-ch="globalPlanField" data-id="${esc(p.id)}" data-k="status">${['Por iniciar','En curso','Esperando cliente','En espera','Bloqueado','En revisión','Completado'].map(v=>`<option ${state===v?'selected':''}>${v}</option>`).join('')}</select>` : editableTicket ? `<select class="mini" data-ch="globalTicketItemField" data-id="${esc(p.recordId)}" data-item="${esc(p.id)}" data-k="status">${['Por iniciar','En curso','Esperando cliente','En espera','Bloqueado','En revisión','Completado'].map(v=>`<option value="${v}" ${state===v?'selected':''}>${v}</option>`).join('')}</select>` : esc(state)}${p.updatedBy?`<div class="muted xs">Editado por ${esc(prettyUser(p.updatedBy))} · ${esc(fmtTS(p.updatedAt))}</div>`:''}</td>
       <td>${global && canEditModule('gantt') ? `<button class="ibtn" data-act="globalPlanMove" data-id="${esc(p.id)}" data-dir="-1" title="Subir">↑</button><button class="ibtn" data-act="globalPlanMove" data-id="${esc(p.id)}" data-dir="1" title="Bajar">↓</button><button class="ibtn" data-act="globalPlanDelete" data-id="${esc(p.id)}" title="Eliminar actividad">${ic('trash',13)}</button>` : editableTicket ? `<span class="muted xs">Editar en Gantt</span>` : ''}</td>
     </tr>`;
   }).join('');
   const clients = clientOptions().filter(clientOk);
-  const ticketOpts = Object.values(S.tickets).filter(t=>showTicket(t)&&clientOk(t.client)).map(t=>`<option value="${esc(t.id)}">#${esc(t.id)} · ${esc(t.client||'')} · ${esc(trunc(t.subject,45))}</option>`).join('');
+  const ticketOpts = Object.values(S.tickets).filter(t=>showTicket(t)&&clientOk(t.client)).map(t=>`<option value="${esc(t.id)}">${esc(tRef(t))} · ${esc(t.client||'')} · ${esc(trunc(t.subject,45))}</option>`).join('');
   const channelOpts = (C.channels||[]).filter(c=>!c.archived).map(c=>`<option value="${esc(c.id)}" ${String(UI.ganttPrefillChannel||'')===String(c.id)?'selected':''}>#${esc(c.name)}</option>`).join('');
   const add = scope !== 'user' && canEditModule('gantt') ? `<div class="card global-gantt-add"><h3>Agregar actividad al Gantt general</h3><p class="muted sm">Consolida actividades de Zendesk, Slack, Informe por cliente, reuniones y tareas independientes de PM Hub.</p>
     <div class="global-gantt-form">
@@ -1903,19 +1923,19 @@ function globalGanttView(scope = 'all', targetUser = '') {
       <label class="lb">Canal Slack<select id="gpl_channel"><option value="">Sin canal</option>${channelOpts}</select></label>
       <label class="lb">Ticket relacionado<select id="gpl_ticket"><option value="">Sin ticket</option>${ticketOpts}</select></label>
       <label class="lb">Tipo<select id="gpl_kind"><option value="tarea">Tarea</option><option value="hito">Hito</option><option value="entregable">Entregable</option></select></label>
-      <label class="lb">Responsable<input id="gpl_who" placeholder="Nombre completo o usuario obligatorio"></label><label class="lb">Cuenta PM Hub asignada<select id="gpl_assigned_user"><option value="">Usar el responsable escrito</option>${[...(C.me&&C.me.users||[]),...(UI.um.users||[])].filter((u,i,a)=>a.findIndex(x=>x.user===u.user)===i).map(u=>`<option value="${esc(u.user)}">${esc(u.displayName||prettyUser(u.user))}</option>`).join('')}</select></label>
+      <label class="lb">Responsable<input id="gpl_who" list="dl_who" placeholder="Nombre, tenga o no cuenta"></label><label class="lb">Cuenta PM Hub asignada<select id="gpl_assigned_user"><option value="">Usar el responsable escrito</option>${[...(C.me&&C.me.users||[]),...(UI.um.users||[])].filter((u,i,a)=>a.findIndex(x=>x.user===u.user)===i).map(u=>`<option value="${esc(u.user)}">${esc(u.displayName||prettyUser(u.user))}</option>`).join('')}</select></label>
       <label class="lb">Área<input id="gpl_area" value="Proyectos"></label>
       <label class="lb">Fecha de inicio<input id="gpl_start" type="date"></label>
       <label class="lb">Fecha de cierre<input id="gpl_end" type="date"></label>
       <label class="lb">Estado<select id="gpl_status"><option>Por iniciar</option><option>En curso</option><option>Esperando cliente</option><option>En espera</option><option>Bloqueado</option><option>En revisión</option><option>Completado</option></select></label>
-    </div><div class="row" style="margin-top:12px"><button class="btn pri" data-act="globalPlanAdd">${ic('plus',14)} Agregar al Gantt</button></div></div>` : '';
+    </div><div class="row" style="margin-top:12px"><button class="btn pri" data-act="globalPlanAdd">${ic('plus',14)} Agregar al Gantt</button></div>${whoDatalist()}</div>` : '';
   const sourceOpts = [['all','Todos los orígenes'],['zendesk','Zendesk'],['slack','Slack'],['status','Informe por cliente'],['reunión','Reunión'],['plantilla','Plantilla'],['manual','Manual / PM Hub']];
   const sourceSelect = `<select data-ch="globalGanttSource">${sourceOpts.map(([v,l])=>`<option value="${v}" ${srcFilter===v?'selected':''}>${l}</option>`).join('')}</select>`;
   const clientSelect = `<select data-ch="globalGanttClient"><option value="*" ${clientFilter==='*'?'selected':''}>Todos los clientes</option>${clientOptions().map(c=>`<option value="${esc(c)}" ${cmp(c)===cmp(clientFilter)?'selected':''}>${esc(c)}</option>`).join('')}</select>`;
   const templateControls = scope !== 'user' && isAdmin() ? (S.planTemplate ? `<button class="btn" data-act="globalPlanTemplateApply">${ic('list',14)} Aplicar plantilla</button><button class="btn" data-act="planTemplateEdit">${ic('edit',14)} Editar plantilla</button>` : `<button class="btn" data-act="planTemplateRestore">${ic('refresh',14)} Restaurar plantilla predeterminada</button>`) : '';
   const pageTitle = scope === 'user' ? (targetUser===meName()?'Mi Gantt':'Gantt por usuario') : 'Gantt general';
-  const pageLead = scope === 'user' ? `Actividades asignadas a ${esc(ganttUserRecord(targetUser).displayName || prettyUser(targetUser))}. Esta vista solo muestra las actividades asignadas a esa cuenta y es de consulta.` : 'Vista consolidada de Zendesk, Slack, Informe por cliente, reuniones, plantillas y actividades independientes de PM Hub.';
-  const scopeControls = isAdmin() ? `<div class="gantt-scope-controls"><button class="btn ${scope!=='user'?'pri':''}" data-act="ganttScope" data-mode="all">${ic('layout',13)} General</button><button class="btn ${scope==='user'?'pri':''}" data-act="ganttScope" data-mode="user">${ic('user',13)} Por usuario</button>${scope==='user'?`<select data-ch="globalGanttTargetUser" aria-label="Seleccionar usuario">${ganttUsers.map(u=>`<option value="${esc(u.user)}" ${String(u.user)===String(targetUser)?'selected':''}>${esc(u.displayName||prettyUser(u.user))}</option>`).join('')}</select>`:''}</div>` : '';
+  const pageLead = scope === 'user' ? `${outName ? `Actividades de ${esc(outName)}, que no tiene cuenta en PM Hub. Incluye las que no tienen encargado en los tickets que atiende en Zendesk.` : `Actividades asignadas a ${esc(ganttUserRecord(targetUser).displayName || prettyUser(targetUser))}.`}${isAdmin() ? ' Pulsa una fecha de la tabla para cambiarla.' : ''}` : 'Vista consolidada de Zendesk, Slack, Informe por cliente, reuniones, plantillas y actividades independientes de PM Hub.';
+  const scopeControls = isAdmin() ? `<div class="gantt-scope-controls"><button class="btn ${scope!=='user'?'pri':''}" data-act="ganttScope" data-mode="all">${ic('layout',13)} General</button><button class="btn ${scope==='user'?'pri':''}" data-act="ganttScope" data-mode="user">${ic('user',13)} Por usuario</button>${scope==='user'?`<select data-ch="globalGanttTargetUser" aria-label="Seleccionar usuario">${ganttUsers.map(u=>`<option value="${esc(u.user)}" ${String(u.user)===String(targetUser)?'selected':''}>${esc(u.displayName||prettyUser(u.user))}</option>`).join('')}${(o=>{ if(outName&&!o.some(e=>cmp(e.name)===cmp(outName)))o.unshift({name:outName,n:0}); return o.length?`<optgroup label="Sin cuenta en PM Hub">${o.map(e=>`<option value="name:${esc(e.name)}" ${cmp(e.name)===cmp(outName)?'selected':''}>${esc(e.name)} (${e.n})</option>`).join('')}</optgroup>`:''; })(ganttOutside(ganttUsers))}</select>`:''}</div>` : '';
   return `<div class="page wide-page global-gantt-page"><div class="section-head"><div><h1>${pageTitle}</h1><p class="lead">${pageLead}</p></div><div class="row wrap">${scopeControls}${templateControls}<label class="row sm">Orden <select data-ch="globalGanttMode"><option value="date" ${mode==='date'?'selected':''}>Fecha de inicio</option><option value="manual" ${mode==='manual'?'selected':''}>Orden manual</option></select></label>${canViewModule('kpis')?`<button class="btn" data-act="kpiGanttConfig">${ic('chart',14)} Configurar mediciones</button>`:''}</div></div>
     <div class="global-gantt-filters"><label class="row sm">Origen ${sourceSelect}</label><label class="row sm">Cliente ${clientSelect}</label></div>
     <div class="global-gantt-summary"><div class="card"><b>${all.length}</b><span>Actividades consolidadas</span></div><div class="card"><b>${scheduled.length}</b><span>Con fechas</span></div><div class="card"><b>${unscheduled}</b><span>Sin fechas completas</span></div><div class="card"><b>${all.filter(x=>!x.done&&x.end&&x.end<isoDay(new Date())).length}</b><span>Vencidas</span></div></div>
@@ -2026,7 +2046,7 @@ function kpiDetailRows(kpi, period, client, ignoreSnapshot = false) {
   if (kpi.metric === 'cycleTime') {
     kpiClosedTickets().filter(t=>t.closedAt&&t.createdAt&&(!client||client==='*'||cmp(t.client)===cmp(client))&&new Date(t.closedAt).toISOString().slice(0,7)===period).forEach(t=>{
       const days=Math.round(Math.max(0,t.closedAt-new Date(t.createdAt).getTime())/864e5*10)/10;
-      rows.push({title:t.subject||`Ticket #${t.id}`,client:t.client||'',who:t._who||agentName(t)||'',status:kpi.target!=null&&kpi.direction==='max'?(days<=Number(kpi.target)?'Cumple':'Incumple'):'Cerrado',result:`${days} días`,note:`Cerrado ${fmtTS(t.closedAt)}`,ticketId:String(t.id),source:'Zendesk'});
+      rows.push({title:t.subject||`Ticket ${esc(tRef(t))}`,client:t.client||'',who:t._who||agentName(t)||'',status:kpi.target!=null&&kpi.direction==='max'?(days<=Number(kpi.target)?'Cumple':'Incumple'):'Cerrado',result:`${days} días`,note:`Cerrado ${fmtTS(t.closedAt)}`,ticketId:String(t.id),source:'Zendesk'});
     });
     return rows;
   }
@@ -2044,7 +2064,7 @@ function kpiDetailRows(kpi, period, client, ignoreSnapshot = false) {
       case 'milestones': ok=done; label=done?'Hito cumplido':'Hito pendiente'; break;
       default: ok=done; label=done?'Completado':'Pendiente';
     }
-    rows.push({title:x.title||x.project||'Actividad',client:x.client||'',who:x.who||'Sin responsable',status:label,result:ok===true?'Cumple':ok===false?'Incumple':'Pendiente',note:`${x.start||'Sin inicio'} → ${x.end||'Sin cierre'} · ${x.status||'Por iniciar'}`,ticketId:x.ticketId||'',recordId:x.recordId||'',source:x.sourceLabel||'PM Hub'});
+    rows.push({title:x.title||x.project||'Actividad',client:x.client||'',who:x.who||'Sin responsable',status:label,result:ok===true?'Cumple':ok===false?'Incumple':'Pendiente',note:`${x.start||'Sin inicio'} → ${x.end||'Sin cierre'} · ${x.status||'Por iniciar'}`,ticketId:x.ticketId||'',recordId:x.recordId||'',itemId:String(x.id||''),global:!!x.global,end:x.end||'',live:x.sourceLabel!=='Ticket cerrado',source:x.sourceLabel||'PM Hub'});
   });
   return rows;
 }
@@ -2052,10 +2072,10 @@ function kpiDetailModal(id, period, client) {
   const k=(S.kpiCatalog||[]).find(x=>x.id===id); if(!k)return;
   const result=kpiMetricValue(k,period,client), rows=kpiDetailRows(k,period,client);
   const snap=(S.kpiSnapshots||[]).find(x=>x.kpiId===k.id&&String(x.period)===String(period)&&String(x.client||'')===String(client==='*'?'':client||''));
-  const body=rows.length?`<div class="table-scroll"><table class="tb"><thead><tr><th>Ticket / actividad</th><th>Cliente</th><th>Responsable</th><th>Resultado</th><th>Detalle</th></tr></thead><tbody>${rows.map(x=>`<tr><td>${x.ticketId&&S.tickets[x.ticketId]?`<a href="#" data-act="openTicket" data-id="${esc(x.ticketId)}"><b>#${esc(x.ticketId)}</b> · ${esc(x.title)}</a>`:`<b>${esc(x.title)}</b>`}<div class="muted xs">${esc(x.source||'')}</div></td><td>${esc(x.client||'—')}</td><td>${esc(x.who||'—')}</td><td><span class="pill ${/cumpl|en plazo|asignado|planificado|no vencido/i.test(x.status||'')?'p-green':/incum|vencido|sin responsable|sin fechas/i.test(x.status||'')?'p-red':'p-grey'}">${esc(x.status||x.result||'—')}</span></td><td class="sm">${esc(x.note||x.result||'—')}</td></tr>`).join('')}</tbody></table></div>`:`<div class="empty">Este indicador no tiene tickets o actividades asociados en el periodo. ${k.source==='manual'?'Su evidencia se registra en la medición manual.':''}</div>`;
+  const body=rows.length?`<div class="table-scroll"><table class="tb"><thead><tr><th>Ticket / actividad</th><th>Cliente</th><th>Responsable</th><th>Resultado</th><th>Detalle</th></tr></thead><tbody>${rows.map(x=>`<tr><td>${x.ticketId&&S.tickets[x.ticketId]?`<a href="#" data-act="openTicket" data-id="${esc(x.ticketId)}"><b>#${esc(x.ticketId)}</b> · ${esc(x.title)}</a>`:`<b>${esc(x.title)}</b>`}<div class="muted xs">${esc(x.source||'')}</div></td><td>${esc(x.client||'—')}</td><td>${esc(x.who||'—')}</td><td><span class="pill ${/cumpl|en plazo|asignado|planificado|no vencido/i.test(x.status||'')?'p-green':/incum|vencido|sin responsable|sin fechas/i.test(x.status||'')?'p-red':'p-grey'}">${esc(x.status||x.result||'—')}</span></td><td class="sm">${esc(x.note||x.result||'—')}${!snap&&x.live&&x.itemId&&isAdmin()?`<div>${editBtn(x.global?'global':x.recordId,x.itemId,'Modificar fecha o responsable')}</div>`:''}</td></tr>`).join('')}</tbody></table></div>`:`<div class="empty">Este indicador no tiene tickets o actividades asociados en el periodo. ${k.source==='manual'?'Su evidencia se registra en la medición manual.':''}</div>`;
   openModal(`<div class="row sp"><div><h2>Detalle del KPI</h2><p class="muted sm">${esc(k.name)} · ${esc(kpiPeriodLabel(period))} · ${esc(client==='*'?'Global':client||'Todos los clientes')}</p></div><button class="btn" data-act="closeModal">Cerrar</button></div>
     <div class="kpi-detail-summary"><b>${esc(kpiFmt(result.value,k.unit))}</b><span>${esc(kpiState(k,result.value))} · ${esc(result.detail||'')}</span></div>
-    ${snap?`<div class="notice-manual-ai">Cierre mensual guardado por ${esc(prettyUser(snap.savedBy))} el ${esc(fmtTS(snap.savedAt))}. Se muestran los datos históricos guardados.</div>`:''}
+    ${snap?`<div class="notice-manual-ai">Cierre mensual guardado por ${esc(prettyUser(snap.savedBy))} el ${esc(fmtTS(snap.savedAt))}. Por eso no se modifica desde aquí. Si corriges fechas en el Gantt, pulsa «Actualizar cierre» para volver a calcularlo.</div>`:''}
     ${body}`);
 }
 function kpiSnapshotSave() {
@@ -2076,7 +2096,7 @@ function kpiSnapshotSave() {
 function kpiCard(k, period, client) {
   const result=kpiMetricValue(k,period,client), state=kpiState(k,result.value), cls=state==='Cumple'?'good':state==='Fuera de meta'?'bad':'neutral';
   const progress=result.value===null?0:(k.direction==='max'?(Number(k.target)>0?Math.max(0,100-Number(result.value)/Number(k.target)*100):Number(result.value)===0?100:0):Number(k.target)>0?Math.min(100,Number(result.value)/Number(k.target)*100):0);
-  return `<article class="kpi-card ${cls}"><div class="row sp"><span class="kpi-group">${esc(k.group||'Indicador')}</span><span class="pill ${cls==='good'?'p-green':cls==='bad'?'p-red':'p-grey'}">${esc(state)}</span></div><h3>${esc(k.name)}</h3><div class="kpi-value">${kpiFmt(result.value,k.unit)}</div><div class="kpi-target">Meta: ${k.target===null||k.target===undefined?'—':kpiFmt(k.target,k.unit)} · ${esc(k.frequency||'')}</div><div class="kpi-progress"><span style="width:${Math.max(0,Math.min(100,progress))}%"></span></div><p>${esc(result.detail)}</p><small>${esc(k.iso||'Sin referencia ISO')} · Responsable: ${esc(k.owner||'Por asignar')}</small><div class="row wrap kpi-card-actions"><button class="btn sm" data-act="kpiDetail" data-id="${esc(k.id)}" data-period="${esc(period)}" data-client="${esc(client)}">Ver detalle</button>${k.source==='manual'&&canEditModule('kpis')&&(isAdmin()||clientOptions().some(clientOk))?`<button class="btn sm" data-act="kpiMeasure" data-id="${esc(k.id)}">Registrar medición</button>`:''}</div></article>`;
+  return `<article class="kpi-card ${cls}"><div class="row sp"><span class="kpi-group">${esc(k.group||'Indicador')}</span><span class="pill ${cls==='good'?'p-green':cls==='bad'?'p-red':'p-grey'}">${esc(state)}</span></div><h3>${esc(k.name)}</h3><div class="kpi-value">${kpiFmt(result.value,k.unit)}</div><div class="kpi-target">Meta: ${k.target===null||k.target===undefined?'—':kpiFmt(k.target,k.unit)} · ${esc(k.frequency||'')}</div><div class="kpi-progress"><span style="width:${Math.max(0,Math.min(100,progress))}%"></span></div><p>${esc(result.detail)}</p><small>${esc(k.iso||'Sin referencia ISO')} · Responsable: ${esc(k.owner||'Por asignar')}</small><div class="row wrap kpi-card-actions"><button class="btn sm" data-act="kpiDetail" data-id="${esc(k.id)}" data-period="${esc(period)}" data-client="${esc(client)}">Ver detalle</button>${isAdmin()?`<button class="btn sm" data-act="kpiEdit" data-id="${esc(k.id)}">${ic('edit',12)} Modificar</button>`:''}${k.source==='manual'&&canEditModule('kpis')&&(isAdmin()||clientOptions().some(clientOk))?`<button class="btn sm" data-act="kpiMeasure" data-id="${esc(k.id)}">Registrar medición</button>`:''}</div></article>`;
 }
 function kpiDashboardView() {
   const period=UI.kpiPeriod||isoDay(new Date()).slice(0,7), clients=clientOptions().filter(clientOk);
@@ -2097,7 +2117,7 @@ function kpiDashboardView() {
 }
 function kpiCatalogView() {
   const all=S.kpiCatalog||[], list=all.filter(k=>!k.archived), old=all.filter(k=>k.archived);
-  return `<div class="section-head"><div><h2>Catálogo de indicadores</h2><p class="muted sm">Cada KPI define propósito, fórmula, meta, frecuencia, responsable y referencia aplicable. Los indicadores manuales requieren registrar la evidencia del periodo.</p></div>${isAdmin()?`<button class="btn pri" data-act="kpiAdd">${ic('plus',14)} Agregar KPI</button>`:''}</div>
+  return `<div class="section-head"><div><h2>Catálogo de indicadores</h2><p class="muted sm">Cada KPI define propósito, fórmula, meta, frecuencia, responsable y referencia aplicable. Los indicadores manuales requieren registrar la evidencia del periodo.</p></div>${isAdmin()?`${isAdmin()&&defaultKpiCatalog().some(k=>!(S.kpiCatalog||[]).some(x=>x.id===k.id))?`<button class="btn" data-act="kpiDefaults">Recuperar indicadores predeterminados</button>`:''}<button class="btn pri" data-act="kpiAdd">${ic('plus',14)} Agregar KPI</button>`:''}</div>
     <div class="table-scroll"><table class="tb"><thead><tr><th>Indicador</th><th>Fuente</th><th>Meta</th><th>Frecuencia</th><th>Responsable</th><th>ISO / control</th><th>En dashboard</th><th></th></tr></thead><tbody>${list.map(k=>`<tr><td><b>${esc(k.name)}</b><div class="muted xs">${esc(k.formula||'')}</div></td><td>${k.source==='facts'?'Tickets':k.source==='gantt'?'Gantt':'Manual / SGSI'}</td><td>${esc(kpiFmt(k.target??null,k.unit))}</td><td>${esc(k.frequency||'—')}</td><td>${esc(k.owner||'—')}</td><td>${esc(k.iso||'—')}</td><td><input type="checkbox" data-ch="kpiActive" data-id="${esc(k.id)}" ${k.active!==false?'checked':''} ${isAdmin()?'':'disabled'}></td><td>${isAdmin()?`<button class="ibtn" data-act="kpiEdit" data-id="${esc(k.id)}">${ic('edit',13)}</button><button class="ibtn" data-act="kpiDelete" data-id="${esc(k.id)}">${ic('trash',13)}</button>`:''}</td></tr>`).join('')}</tbody></table></div>${old.length&&isAdmin()?`<details style="margin-top:14px"><summary>KPIs archivados (${old.length})</summary>${old.map(k=>`<div class="row sp kf-ver"><span>${esc(k.name)}</span><button class="btn sm" data-act="kpiRestore" data-id="${esc(k.id)}">Restaurar</button></div>`).join('')}</details>`:''}`;
 }
 function kpiGanttView() {
@@ -2187,7 +2207,7 @@ function myTicketsView() {
     const channelName = channel?.name || t.slackName || 'Canal Slack';
     const updated = t.updatedAt ? new Date(t.updatedAt).toLocaleString('es-PE') : '—';
     const kind = isSlackOnlyRecord(t) ? 'Solo Slack' : 'Zendesk + Slack';
-    const ref = isSlackOnlyRecord(t) ? (t.ticketCode || 'Requerimiento Slack') : `Ticket #${t.id}`;
+    const ref = isSlackOnlyRecord(t) ? (t.ticketCode || 'Requerimiento Slack') : `Ticket ${esc(tRef(t))}`;
     const action = isSlackOnlyRecord(t) ? 'openSlackOnlyTicket' : 'openTicket';
     return `<tr class="my-ticket-row" data-origin="${isSlackOnlyRecord(t) ? 'slack' : 'zendesk'}" data-status="${esc(statusOf(t))}" data-client="${esc(t.client || 'Sin cliente')}" data-ticket-search="${esc(norm(`${t.id} ${t.ticketCode || ''} ${t.subject || ''} ${t.client || ''} ${channelName} ${kind}`))}">
       <td><span class="pill ${isSlackOnlyRecord(t) ? 'p-inference' : 'p-green'}">${kind}</span></td>
@@ -2237,7 +2257,7 @@ function viewBody() {
     case 'status': return statusView();
     case 'clientStatus': return clientStatusView();
     case 'slack': return isAdmin() ? slackView() : myTicketsView();
-    case 'slackSearch': return isAdmin() ? slackSearchView() : myTicketsView();
+    case 'slackSearch': return isAdmin() ? slackSearchView() : crAskView();
     case 'cal': return calView();
     case 'owed': return owedView();
     case 'pending': return pendingView();
@@ -2253,7 +2273,7 @@ function viewBody() {
 }
 
 /* ---------- piezas reutilizables ---------- */
-const tagT = t => `<span class="tag t-${t}">${t.toUpperCase()}</span>`;
+const tagT = t => `<span class="tag t-${t}">${({ slack: 'SLACK', sop: 'SOP', otro: 'OTRO' })[t] || String(t).toUpperCase()}</span>`;
 const ownP = o => `<span class="pill p-${o}">${OWN[o] || o}</span>`;
 function flagsHTML(t) {
   const f = [];
@@ -2277,7 +2297,7 @@ const agentsList = () => [...new Set(Object.values(S.tickets).map(t => t.assigne
 const filtersActive = f => !!(f && ((f.types && f.types.length) || f.status || f.client || f.owner || f.slack || f.tech || f.zd || f.agent || f.chan || f.attention || f.q || f.area || f.who));
 const zdOpen = t => !(t.zdClosed || ['solved', 'closed', 'deleted'].includes(t.zdStatus));
 const showTicket = t => !S.settings.purgeClosed || (zdOpen(t) && statusOf(t) !== 'Cerrado');   // «solo abiertos»: lo cerrado en Zendesk no se muestra ni cuenta, aunque aún no se haya limpiado
-function filterTickets(f, includeSlackOnly = false) {
+function filterTickets(f, includeSlackOnly = true) {
   return Object.values(S.tickets).filter(t => {
     if (isSlackOnlyRecord(t) && !includeSlackOnly) return false;
     if (!showTicket(t)) return false;
@@ -2285,16 +2305,17 @@ function filterTickets(f, includeSlackOnly = false) {
     // Los colaboradores solo ven tickets autorizados por el Worker tras comprobar
     // membresía real en el canal de Slack asociado. La asignación de cliente no basta.
     if (!isAdmin() && !aclAllowed) return false;
-    if (f.types && f.types.length && !f.types.includes(t.type)) return false;
+    if (f.types && f.types.length && !f.types.includes(kindOf(t))) return false;
     if (f.status && statusOf(t) !== f.status) return false;
     if (f.client && norm(t.client) !== norm(f.client)) return false;
     const ns = nextStep(t); if (f.owner && (!ns || ns.owner !== f.owner)) return false;
-    if (f.slack === 'linked' && !t.slackId) return false; if (f.slack === 'unlinked' && t.slackId) return false;
+    if (f.slack === 'linked' && (!t.slackId || isSlackOnlyRecord(t))) return false; if (f.slack === 'unlinked' && t.slackId) return false; if (f.slack === 'only' && !isSlackOnlyRecord(t)) return false;
+    if (isSlackOnlyRecord(t) && t.slackOnlyActive === false) return false;
     if (f.tech && norm(techOf(t).name) !== norm(f.tech)) return false;
     if (f.zd && t.zdStatus !== f.zd) return false;
     if (f.agent && String(t.assigneeId || '') !== f.agent) return false;
     if (f.chan === 'open' && (!t.slackId || t.slackArchived)) return false; if (f.chan === 'none' && t.slackId) return false;
-    if (f.q && !norm(`${t.id} ${t.subject} ${t.client}`).includes(norm(f.q))) return false;
+    if (f.q && !norm(`${t.id} ${t.ticketCode || ''} ${t.subject} ${t.client} ${t.slackName || ''}`).includes(norm(f.q).replace(/^#/, ''))) return false;
     if (f.attention && !needsAttention(t)) return false;
     return true;
   }).sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
@@ -2326,47 +2347,19 @@ function ticketView(t) {
   const ru = C.users[t.requesterId], ag = C.users[t.assigneeId];
   const body = ({ conv: convTab, slack: slackTab, seg: segTab, gantt: ganttTab, meet: meetTab, tpl: tplTab, req: requirementTab, access: ticketAccessTab, history: ticketHistoryTab })[tab](t);
 
-  if (slackOnly) {
-    return `<div class="crumbs"><span>${esc(t.client || 'Sin cliente')}</span><span class="pill p-inference">Solo Slack</span><span><b>#${esc(t.slackName || t.subject || 'Canal Slack')}</b></span><span class="grow" style="flex:1"></span>
-        ${slLink(t) ? `<a href="${slLink(t)}" target="_blank" rel="noopener">${ic('ext',14)} Abrir en Slack</a>` : ''}</div>
-      ${!canEditModule('ticket') && !isAdmin() ? '<div class="notice-manual-ai" style="margin:10px 0">Modo consulta: puedes revisar el requerimiento y su Gantt; la edición depende de los permisos asignados por la administradora.</div>' : ''}
-      <div class="tk tk-no-ai slack-only-ticket"><aside class="tk-left">${propsHTML(t, null, null)}</aside>
-      <section class="tk-center"><div class="tk-head"><div><h2>${esc(t.ticketCode ? t.ticketCode + ' · ' : '')}${esc(t.subject || ('#' + (t.slackName || 'Canal Slack')))}</h2><div class="muted sm">Requerimiento gestionado en Slack · creado ${fmtTS(t.createdAt)} · actividad ${ago(lastActivity(t))}</div></div>
-        <div class="row"><button class="btn" data-act="slackOnlyRefresh" data-id="${esc(t.id)}" title="Actualizar actividad e integrantes de Slack">${ic('refresh',14)} Actualizar Slack</button>${slLink(t) ? `<a class="btn" href="${slLink(t)}" target="_blank" rel="noopener">${ic('hash',14)} Abrir canal</a>` : ''}</div></div>
-        <div class="tk-tabs">${T('seg','check','Seguimiento')}${allowedTabs.includes('gantt')?T('gantt','chart','Gantt y plan'):''}${T('slack','hash','Slack')}${allowedTabs.includes('meet')?T('meet','mic','Reuniones'):''}${T('access','users','Involucrados')}${T('history','clock','Historial')}${allowedTabs.includes('tpl')?T('tpl','file','Plantillas'):''}</div>
-        <div class="tk-body">${body}</div></section></div>`;
-  }
-
   const canManage = isAdmin() || (canEditModule('ticket') && ticketAllowedBySlack(t.id));
   const aiCollapsed = !!UI.aiPanelCollapsed;
   const aiAside = isAdmin() ? (aiCollapsed
     ? `<aside class="tk-right ai-collapsed"><button class="ai-restore" data-act="aiPanelToggle" title="Mostrar Asistente IA privado">${ic('spark',18)}<span>IA</span></button></aside>`
     : `<aside class="tk-right">${aiPanel(t)}</aside>`) : '';
-  return `<div class="crumbs"><span>${esc(t.client || 'Sin cliente')}</span><span>${esc(ru ? ru.name : 'Solicitante')}</span><span>${tagT(t.type)} <b>Ticket #${t.id}</b></span><span class="grow" style="flex:1"></span>
-      ${zdLink(t) ? `<a href="${zdLink(t)}" target="_blank" rel="noopener">${ic('ext', 14)} Abrir en Zendesk</a>` : ''}${slLink(t) ? `<a href="${slLink(t)}" target="_blank" rel="noopener">${ic('hash', 14)} Abrir canal de Slack</a>` : ''}</div>
-    <div class="tk ${isAdmin() ? (aiCollapsed ? 'tk-ai-collapsed' : '') : 'tk-no-ai'}"><aside class="tk-left">${propsHTML(t, ru, ag)}</aside>
-    <section class="tk-center"><div class="tk-head"><div><h2>${esc(t.subject)}</h2><div class="muted sm">${esc(t.formName || TYPES[t.type])} · creado ${fmtTS(t.createdAt)} · actividad ${ago(lastActivity(t))}</div></div>
-      <div class="row"><button class="btn" data-act="refreshOne" data-id="${t.id}" title="Traer lo último de Zendesk y Slack">${ic('refresh', 14)} Actualizar</button>${canEditModule('status') ? `<button class="btn" data-act="timeEntryAdd" data-id="${t.id}" title="Registrar tiempo trabajado">${ic('clock',14)} Horas</button>` : ''}${canManage ? `<button class="btn" data-act="archiveOnly" data-id="${t.id}" title="Archiva el ticket sin generar resumen">${ic('archive', 14)} Archivar</button><button class="btn pri" data-act="closeTicket" data-id="${t.id}" ${UI.busy['close' + t.id] ? 'disabled' : ''} title="Arma el resumen final para revisarlo y firmarlo antes de archivar">${ic('archive', 14)} ${UI.busy['close' + t.id] ? 'Generando…' : 'Cerrar con resumen'}</button>` : ''}</div></div>
-      <div class="tk-tabs">${T('seg', 'check', 'Seguimiento')}${allowedTabs.includes('gantt') ? T('gantt', 'chart', 'Gantt y plan') : ''}${T('conv', 'mail', 'Zendesk')}${allowedTabs.includes('slack') ? T('slack', 'hash', 'Slack') : ''}${allowedTabs.includes('meet') ? T('meet', 'mic', 'Reuniones') : ''}${allowedTabs.includes('access') ? T('access', 'users', 'Involucrados') : ''}${T('history', 'clock', 'Historial')}${allowedTabs.includes('tpl') ? T('tpl', 'file', 'Plantillas') : ''}</div>
+  return `<div class="crumbs"><span>${esc(t.client || 'Sin cliente')}</span><span>${esc(ru ? ru.name : contactName(t) || 'Solicitante')}</span><span>${tagOf(t)} <b>Ticket ${esc(tRef(t))}</b></span><span class="grow" style="flex:1"></span>
+      ${!slackOnly && zdLink(t) ? `<a href="${zdLink(t)}" target="_blank" rel="noopener">${ic('ext', 14)} Abrir en Zendesk</a>` : ''}${slLink(t) ? `<a href="${slLink(t)}" target="_blank" rel="noopener">${ic('hash', 14)} Abrir canal de Slack</a>` : ''}</div>
+    ${slackOnly && !canEditModule('ticket') ? '<div class="notice-manual-ai" style="margin:10px 0">Modo consulta: puedes revisar el requerimiento y su Gantt; la edición depende de los permisos asignados por la administradora.</div>' : ''}<div class="tk ${isAdmin() ? (aiCollapsed ? 'tk-ai-collapsed' : '') : 'tk-no-ai'}"><aside class="tk-left">${propsHTML(t, ru, ag)}</aside>
+    <section class="tk-center"><div class="tk-head"><div><h2>${esc(t.subject)}</h2><div class="muted sm">${esc(slackOnly ? kindName(t) + ' gestionado en Slack' : t.formName || kindName(t))} · creado ${fmtTS(t.createdAt)} · actividad ${ago(lastActivity(t))}</div></div>
+      <div class="row"><button class="btn" data-act="refreshOne" data-id="${t.id}" title="${slackOnly ? 'Traer lo último de Slack' : 'Traer lo último de Zendesk y Slack'}">${ic('refresh', 14)} Actualizar</button>${canEditModule('status') ? `<button class="btn" data-act="timeEntryAdd" data-id="${t.id}" title="Registrar tiempo trabajado">${ic('clock',14)} Horas</button>` : ''}${canManage ? `<button class="btn" data-act="archiveOnly" data-id="${t.id}" title="Archiva el ticket sin generar resumen">${ic('archive', 14)} Archivar</button><button class="btn pri" data-act="closeTicket" data-id="${t.id}" ${UI.busy['close' + t.id] ? 'disabled' : ''} title="Arma el resumen final para revisarlo y firmarlo antes de archivar">${ic('archive', 14)} ${UI.busy['close' + t.id] ? 'Generando…' : 'Cerrar con resumen'}</button>` : ''}</div></div>
+      <div class="tk-tabs">${T('seg', 'check', 'Seguimiento')}${allowedTabs.includes('gantt') ? T('gantt', 'chart', 'Gantt y plan') : ''}${slackOnly ? '' : T('conv', 'mail', 'Zendesk')}${allowedTabs.includes('slack') ? T('slack', 'hash', 'Slack') : ''}${allowedTabs.includes('meet') ? T('meet', 'mic', 'Reuniones') : ''}${allowedTabs.includes('access') ? T('access', 'users', 'Involucrados') : ''}${T('history', 'clock', 'Historial')}${allowedTabs.includes('tpl') ? T('tpl', 'file', 'Plantillas') : ''}</div>
       <div class="tk-body">${body}</div></section>
     ${aiAside}</div>`;
-}
-function slackOnlyPropsHTML(t) {
-  const channel = C.channels.find(c => String(c.id) === String(t.slackId));
-  const members = C.slackMembers[t.id] || [];
-  const ns = nextStep(t);
-  const canEdit = canEditModule('ticket');
-  return `<div class="fgrid slack-only-props">
-    <label class="lb">Tipo de requerimiento</label><div class="field ro"><span class="pill p-inference">Solo Slack</span></div>
-    <label class="lb">Cliente de referencia</label><div class="field ro">${esc(t.client || 'Sin cliente')}</div>
-    ${isAdmin() ? `<div class="field" style="grid-column:1/-1"><button class="btn sm block" data-act="slackChannelAssign" data-id="${esc(t.slackId)}">${ic('users',13)} Editar tipo o nombre</button></div>` : ''}
-    <label class="lb">Estado general PM Hub</label>${canEdit ? `<select data-ch="internal" data-id="${esc(t.id)}"><option value="">Automático (${esc(derivedStatus(t))})</option>${ticketStatusOptions().map(s => `<option ${t.internal === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>` : `<div class="field ro">${esc(statusOf(t))}</div>`}${sigLine(t, 'estado')}
-    <label class="lb">Canal de Slack</label><div class="field ro">${ic('hash',14)} ${esc(channel?.name || t.slackName || 'Canal no disponible')}</div>
-    <label class="lb">Integrantes del canal</label><div class="field ro">${members.length || Number(channel?.num_members || 0)}</div>
-    <label class="lb">Fecha de creación</label><div class="field ro">${fmtTS(t.createdAt)}</div>
-    <label class="lb">Última actividad</label><div class="field ro">${ago(lastActivity(t)) || 'Sin actividad registrada'}</div>
-    <label class="lb">Siguiente paso</label><div class="field ro">${ns ? `${esc(ns.text)}<div style="margin-top:6px">${ownP(ns.owner)} <span class="muted sm">${ns.due ? 'vence ' + fmtDue(ns.due) : ''}</span></div>` : '<span class="muted">Sin pasos pendientes</span>'}</div>
-  </div>`;
 }
 function propsHTML(t, ru, ag) {
   if (isSlackOnlyRecord(t)) return slackOnlyPropsHTML(t);
@@ -2381,7 +2374,7 @@ function propsHTML(t, ru, ag) {
     <label class="lb">Responsable técnico</label><div class="field ro">${techCell(t)}</div>
     <label class="lb">Estado en Zendesk</label><div class="field ro">${stDot(t.zdStatus)}${esc(t.zdStatus)}</div>
     <label class="lb">Estado general PM Hub</label>${canEditModule('ticket')?`<select data-ch="internal" data-id="${t.id}"><option value="">Automático (${esc(derivedStatus(t))})</option>${ticketStatusOptions().map(s => `<option ${t.internal === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>`:`<div class="field ro">${esc(statusOf(t))}</div>`}${sigLine(t, 'estado')}${(t.statusHistory||[]).length ? `<div class="muted sm">Último cambio: ${esc(prettyUser((t.statusHistory||[]).slice(-1)[0].by))} · ${esc(fmtTS((t.statusHistory||[]).slice(-1)[0].at))}</div>` : ''}
-    <label class="lb">Tipo</label><div class="field ro">${tagT(t.type)} ${esc(t.formName)}</div>
+    <label class="lb">Tipo</label><div class="field ro">${tagOf(t)} ${esc(t.formName)}</div>
     <label class="lb">Cliente</label><div class="field ro">${esc(t.client || '—')}</div>
     <label class="lb">Fecha de cierre</label>${canEditModule('ticket')?`<input type="date" data-ch="delivery" data-id="${t.id}" value="${esc(dv ? dv.date : '')}">`:`<div class="field ro">${esc(dv?fmtDue(dv.date):'Sin fecha registrada')}</div>`}<div class="muted sm" style="margin-top:3px">${dv ? (dv.src === 'zendesk' ? 'Desde Zendesk: ' + esc(norm(dv.title)==='fecha de entrega'?'Fecha de cierre':dv.title) : 'Puesta a mano (solo en esta web)') : 'Sin fecha de cierre registrada'}</div>
     <label class="lb">Canal de Slack</label>${slackBlock}
@@ -2413,11 +2406,11 @@ function segTab(t) {
   const disabled = canEditFollowup ? '' : 'disabled';
   const viewNotice = canEditFollowup ? '' : '<div class="notice-manual-ai" style="margin-bottom:12px">Modo consulta: puedes revisar el seguimiento, pero no modificar pasos ni recordatorios con este perfil.</div>';
   const steps = (t.steps || []).slice().sort((a, b) => (a.done - b.done) || (a.due ? (b.due ? a.due.localeCompare(b.due) : -1) : (b.due ? 1 : 0)));
-  const rows = steps.map(s => `<tr class="${s.done ? 'done' : ''}"><td><input type="checkbox" data-ch="stepDone" data-id="${t.id}" data-sid="${s.id}" ${disabled} ${s.done ? 'checked' : ''}></td><td style="white-space:nowrap">${s.type === 'pendiente' ? 'Pendiente' : 'Siguiente'}</td><td style="min-width:230px"><input type="text" class="mini" style="width:100%" data-ch="stepField" data-k="text" data-id="${t.id}" data-sid="${s.id}" ${disabled} value="${esc(s.text)}" title="Puedes corregir el texto a mano">${s.by ? `<div class="muted sm">${s.by === 'IA' ? (isAdmin() ? (s.ok ? `✦ IA · validado por ${esc(prettyUser(s.ok))}` : '✦ detectado por IA ' + (canEdit() ? `<button class="btn sm" data-act="stepOk" data-id="${t.id}" data-sid="${s.id}" title="Dar por bueno este punto (queda con tu firma)">${ic('check', 11)} Validar</button>` : '')) : 'registrado por el administrador') : 'por ' + esc(prettyUser(s.by))}${s.doneBy === 'IA' && isAdmin() ? ' · cerrado por IA' : ''}</div>` : ''}</td><td>${ownP(s.owner)}</td><td><select class="mini" data-ch="stepField" data-k="area" data-id="${t.id}" data-sid="${s.id}" ${disabled}>${areaOpts(s.area)}</select></td><td><input type="text" class="mini" list="dl_who" data-ch="stepField" data-k="who" data-id="${t.id}" data-sid="${s.id}" ${disabled} value="${esc(s.who || '')}" placeholder="Encargado"></td><td class="num" ${!s.done && s.due && parseDue(s.due) < new Date() ? 'style="color:var(--red);font-weight:600"' : ''}>${!s.due || s.due.length <= 10 ? `<input type="date" class="mini" data-ch="stepField" data-k="due" data-id="${t.id}" data-sid="${s.id}" ${disabled} value="${esc(s.due || '')}">` : fmtDue(s.due)}</td><td><button class="ibtn" data-act="delStep" data-id="${t.id}" data-sid="${s.id}" ${disabled}>${ic('trash', 14)}</button></td></tr>`).join('');
+  const rows = steps.map(s => `<tr class="${s.done ? 'done' : ''}"><td><input type="checkbox" data-ch="stepDone" data-id="${t.id}" data-sid="${s.id}" ${disabled} ${s.done ? 'checked' : ''}></td><td style="white-space:nowrap">${s.type === 'pendiente' ? 'Pendiente' : 'Siguiente'}</td><td style="min-width:230px"><input type="text" class="mini" style="width:100%" data-ch="stepField" data-k="text" data-id="${t.id}" data-sid="${s.id}" ${disabled} value="${esc(s.text)}" title="Puedes corregir el texto a mano">${s.by ? `<div class="muted sm">${s.by === 'IA' ? (isAdmin() ? (s.ok ? `✦ IA · validado por ${esc(prettyUser(s.ok))}` : '✦ detectado por IA ' + (canEdit() ? `<button class="btn sm" data-act="stepOk" data-id="${t.id}" data-sid="${s.id}" title="Dar por bueno este punto (queda con tu firma)">${ic('check', 11)} Validar</button>` : '')) : 'registrado por el administrador') : 'por ' + esc(prettyUser(s.by))}${s.doneBy === 'IA' && isAdmin() ? ' · cerrado por IA' : ''}</div>` : ''}</td><td>${ownP(s.owner)}</td><td><select class="mini" data-ch="stepField" data-k="area" data-id="${t.id}" data-sid="${s.id}" ${disabled}>${areaOpts(s.area)}</select></td><td><input type="text" class="mini" list="dl_who" data-ch="stepField" data-k="who" data-id="${t.id}" data-sid="${s.id}" ${disabled} value="${esc(s.who || '')}" placeholder="Encargado"></td><td class="num" ${!s.done && s.due && parseDue(s.due) < new Date() ? 'style="color:var(--red);font-weight:600"' : ''}><input type="date" class="mini" data-ch="stepField" data-k="end" data-id="${t.id}" data-sid="${s.id}" ${disabled} value="${esc(dueSplit(s.due).date)}" aria-label="Vence">${dueSplit(s.due).time ? `<input type="time" class="mini" data-ch="stepField" data-k="time" data-id="${t.id}" data-sid="${s.id}" ${disabled} value="${esc(dueSplit(s.due).time)}" aria-label="Hora">` : ''}</td><td><button class="ibtn" data-act="delStep" data-id="${t.id}" data-sid="${s.id}" ${disabled}>${ic('trash', 14)}</button></td></tr>`).join('');
   const rem = (t.reminders || []).slice().sort((a, b) => (a.done - b.done) || String(a.due).localeCompare(String(b.due)));
-  const rrows = rem.map(r => `<tr class="${r.done ? 'done' : ''}"><td><input type="checkbox" data-ch="remDone" data-id="${t.id}" data-rid="${r.id}" ${disabled} ${r.done ? 'checked' : ''}></td><td>${esc(r.text)}</td><td class="num" ${!r.done && parseDue(r.due) < new Date() ? 'style="color:var(--red);font-weight:600"' : ''}>${fmtDue(r.due)}</td><td class="muted sm">${esc(r.source || '')}</td><td><button class="ibtn" data-act="delRem" data-id="${t.id}" data-rid="${r.id}" ${disabled}>${ic('trash', 14)}</button></td></tr>`).join('');
+  const rrows = rem.map(r => `<tr class="${r.done ? 'done' : ''}"><td><input type="checkbox" data-ch="remDone" data-id="${t.id}" data-rid="${r.id}" ${disabled} ${r.done ? 'checked' : ''}></td><td>${esc(r.text)}</td><td class="num" ${!r.done && parseDue(r.due) < new Date() ? 'style="color:var(--red);font-weight:600"' : ''}><input type="date" class="mini" data-ch="remField" data-k="date" data-id="${t.id}" data-rid="${r.id}" ${disabled} value="${esc(dueSplit(r.due).date)}" aria-label="Fecha"><input type="time" class="mini" data-ch="remField" data-k="time" data-id="${t.id}" data-rid="${r.id}" ${disabled} value="${esc(dueSplit(r.due).time)}" aria-label="Hora"></td><td class="muted sm">${esc(r.source || '')}</td><td><button class="ibtn" data-act="delRem" data-id="${t.id}" data-rid="${r.id}" ${disabled}>${ic('trash', 14)}</button></td></tr>`).join('');
   const det = detectedFor(t);
-  return viewNotice + ((!isSlackOnlyRecord(t) && canViewModule('ticket')) ? autoBox(t) : '') + `<div class="sec"><h3>Siguientes pasos y pendientes</h3>
+  return viewNotice + (canViewModule('ticket') ? autoBox(t) : '') + `<div class="sec"><h3>Siguientes pasos y pendientes</h3>
     ${steps.length ? `<table class="tb"><thead><tr><th></th><th>Tipo</th><th>Descripción</th><th>Resp.</th><th>Área</th><th>Encargado</th><th>Vence</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : (isSlackOnlyRecord(t) ? '<div class="muted">Nada registrado todavía. Agrega manualmente el siguiente paso o pendiente.</div>' : '<div class="muted">Nada registrado. Usa la IA (panel derecho) o agrega manualmente.</div>')}
     <div class="step-form"><label class="wide">¿Qué hay que hacer?<input type="text" id="ns_text" placeholder="Ej. Enviar propuesta corregida" ${disabled}></label>
       <label>Tipo<select id="ns_type" ${disabled}><option value="siguiente">Siguiente paso</option><option value="pendiente">Pendiente</option></select></label><label>Le toca a<select id="ns_owner" ${disabled}><option value="cliente">Cliente</option><option value="inference">Inference</option></select></label><label>Encargado<input type="text" id="ns_who" list="dl_who" placeholder="Nombre" ${disabled}></label><label>Área<select id="ns_area" ${disabled}>${areaOpts('')}</select></label>
@@ -2589,7 +2582,7 @@ function buildRequirementDocumentText(t, data = t?.triage?.data || {}) {
   const refs = requirementDocValues(tpl.references);
   if (refs.length) refs.forEach((item, i) => lines.push(`${i + 1}. ${item}`));
   else lines.push('Revisar los adjuntos y antecedentes mencionados en el ticket antes de cerrar la evaluación.');
-  if (t?.id) lines.push(`Ticket relacionado: #${t.id}${subject ? ` · ${subject}` : ''}`);
+  if (t?.id) lines.push(`Ticket relacionado: ${esc(tRef(t))}${subject ? ` · ${subject}` : ''}`);
   return lines.join('\n');
 }
 function requirementInlineHTML(value) {
@@ -2726,7 +2719,7 @@ async function evaluateRequirement(t, options = {}) {
     delete reqContext.formattedRequest;
     const readableFields = zdFields(t).map(x => `${x.title}: ${x.value}`).join('\n').slice(0, 4200);
     const playbook = String(S.settings.pmPlaybook || '').trim().slice(0, 2500);
-    const user = `Fecha actual: ${todayStr()}\nTicket: #${t.id}\nCliente: ${t.client || 'No identificado'}\nFormulario Zendesk: ${t.formName || ''}\nTipo detectado por formulario (orientativo): ${TYPES[t.type] || t.type}\nAsunto: ${t.subject}\n\nTEXTO ORIGINAL DEL REQUERIMIENTO PEGADO POR EL PM (fuente principal; respeta su contenido):\n${originalRequest || '(No se pegó texto adicional; utiliza el contexto del ticket y los campos existentes.)'}\n\nCampos de Zendesk con sus nombres:\n${readableFields || '(sin campos personalizados legibles)'}\nContexto reciente de Zendesk y Slack:\n${ctxTicket(t, 5200, 3200)}\nContexto manual añadido por el PM:\n${(UI.extra[t.id] || '').slice(0, 2200)}\nEstado de recepción: ${wr.receivedAt ? 'formato recibido' : 'formato aún no marcado como recibido'}.\nConfirmación humana de comprensión: ${wr.understoodAt ? 'confirmada por el PM' : 'pendiente de confirmación del PM'}.\nFormato de requerimientos registrado:\n${JSON.stringify(reqContext).slice(0, 4200)}${playbook ? '\n\nCriterios internos aprobados por el administrador:\n' + playbook : ''}\n\nAnaliza la necesidad y organiza el texto original en la plantilla solicitada. Conserva la estructura y los datos concretos del mensaje, incluidos nombres de clientes, números, plataformas, reglas, audios, rutas y referencias. No omitas detalles funcionales por resumir. Distingue explícitamente lo confirmado, lo propuesto por el cliente y lo que debe confirmarse. Si se menciona un archivo adjunto cuyo contenido no está disponible, no supongas qué contiene: registra que debe revisarse. Completa los campos estructurados solo con evidencia del texto o del contexto del ticket. Si no hay evidencia, deja el campo vacío y añade una pregunta concreta a información pendiente.\n\nEvalúa si la información alcanza para coordinar, solicitar datos, hacer análisis funcional o pasar a evaluación técnica. Comprueba la calidad del formato de requerimientos. Aplica el procedimiento interno documentado y alineado al SGSI basado en ISO/IEC 27001: recepción del formato, comprensión humana del requerimiento, evaluación de riesgos y recomendación previa a la derivación. No afirmes que la norma prescribe exactamente estas etapas ni que el flujo garantiza certificación. Si el formato no está marcado como recibido o la comprensión humana sigue pendiente, indícalo como brecha y recomienda qué confirmar. No bloquees la evaluación por esos campos. No apliques ningún cambio a clasificación, estado, responsables, tareas, fechas o derivación; solo recomienda y genera un borrador editable.\n\n${TRIAGE_SCHEMA}`;
+    const user = `Fecha actual: ${todayStr()}\nTicket: ${esc(tRef(t))}\nCliente: ${t.client || 'No identificado'}\nFormulario Zendesk: ${t.formName || ''}\nTipo detectado por formulario (orientativo): ${kindName(t) || t.type}\nAsunto: ${t.subject}\n\nTEXTO ORIGINAL DEL REQUERIMIENTO PEGADO POR EL PM (fuente principal; respeta su contenido):\n${originalRequest || '(No se pegó texto adicional; utiliza el contexto del ticket y los campos existentes.)'}\n\nCampos de Zendesk con sus nombres:\n${readableFields || '(sin campos personalizados legibles)'}\nContexto reciente de Zendesk y Slack:\n${ctxTicket(t, 5200, 3200)}\nContexto manual añadido por el PM:\n${(UI.extra[t.id] || '').slice(0, 2200)}\nEstado de recepción: ${wr.receivedAt ? 'formato recibido' : 'formato aún no marcado como recibido'}.\nConfirmación humana de comprensión: ${wr.understoodAt ? 'confirmada por el PM' : 'pendiente de confirmación del PM'}.\nFormato de requerimientos registrado:\n${JSON.stringify(reqContext).slice(0, 4200)}${playbook ? '\n\nCriterios internos aprobados por el administrador:\n' + playbook : ''}\n\nAnaliza la necesidad y organiza el texto original en la plantilla solicitada. Conserva la estructura y los datos concretos del mensaje, incluidos nombres de clientes, números, plataformas, reglas, audios, rutas y referencias. No omitas detalles funcionales por resumir. Distingue explícitamente lo confirmado, lo propuesto por el cliente y lo que debe confirmarse. Si se menciona un archivo adjunto cuyo contenido no está disponible, no supongas qué contiene: registra que debe revisarse. Completa los campos estructurados solo con evidencia del texto o del contexto del ticket. Si no hay evidencia, deja el campo vacío y añade una pregunta concreta a información pendiente.\n\nEvalúa si la información alcanza para coordinar, solicitar datos, hacer análisis funcional o pasar a evaluación técnica. Comprueba la calidad del formato de requerimientos. Aplica el procedimiento interno documentado y alineado al SGSI basado en ISO/IEC 27001: recepción del formato, comprensión humana del requerimiento, evaluación de riesgos y recomendación previa a la derivación. No afirmes que la norma prescribe exactamente estas etapas ni que el flujo garantiza certificación. Si el formato no está marcado como recibido o la comprensión humana sigue pendiente, indícalo como brecha y recomienda qué confirmar. No bloquees la evaluación por esos campos. No apliques ningún cambio a clasificación, estado, responsables, tareas, fechas o derivación; solo recomienda y genera un borrador editable.\n\n${TRIAGE_SCHEMA}`;
     const data = parseJSON(await ai('Eres PM Assistant, asesor privado del administrador de Inference Labs 9. Evalúas y estructuras requerimientos para que el Project Manager pueda comprenderlos, confirmar su alcance y decidir el siguiente paso. Cuando recibas texto pegado, trátalo como fuente principal; conserva sus datos y no inventes información. Genera el documento final ya redactado y completado, con una plantilla profesional parecida a un mensaje de levantamiento de requerimiento para Slack. Nunca devuelvas una plantilla vacía, un ejemplo con campos en blanco, instrucciones para completar ni marcadores como [cliente]. Usa los datos reales del texto original y del ticket; cuando falte un dato, escribe Pendiente de confirmar con el cliente y formula la pregunta concreta. Evita derivaciones prematuras y compromisos no validados. El mensaje compartible debe estar redactado como si lo enviara el propio Project Manager, en primera persona. La recomendación para el administrador es independiente y privada.', user, { json: true, tries: 2, module: 'intake' }));
     t.triage = { at: Date.now(), ticketUpdatedAt: t.updatedAt || '', slackTs: t.lastSlackTs || '0', status: 'evaluado', data };
     t.requirement = t.requirement || defaultRequirement(t);
@@ -2773,7 +2766,7 @@ function requirementComposerHTML(t) {
   const outputId = `reqComposerFormatted_${esc(t.id)}`;
   return `<div class="req-composer-modal">
     <header class="req-composer-header">
-      <div><span class="req-intake-kicker">FORMATO DE REQUERIMIENTO · PM ASSISTANT</span><h2>Completar formato</h2><p>Ticket <b>#${esc(t.id)}</b> · ${esc(t.client || 'Cliente sin identificar')} · ${esc(t.subject || '')}</p></div>
+      <div><span class="req-intake-kicker">FORMATO DE REQUERIMIENTO · PM ASSISTANT</span><h2>Completar formato</h2><p>Ticket <b>${esc(tRef(t))}</b> · ${esc(t.client || 'Cliente sin identificar')} · ${esc(t.subject || '')}</p></div>
       <button class="btn" data-act="closeModal">Cerrar</button>
     </header>
     <div class="req-composer-steps"><span><b>1</b> Pega el mensaje original</span><span><b>2</b> Organiza con IA</span><span><b>3</b> Revisa y guarda</span></div>
@@ -2811,7 +2804,7 @@ function intakeView() {
     <div class="req-intake-callout"><div class="req-intake-callout-icon">${ic('file-text',22)}</div><div><b>Nuevo flujo: pega el requerimiento del cliente y genera su formato</b><p>En el ticket correspondiente, pulsa <b>Completar formato</b>. Se abrirá un espacio para pegar el mensaje completo, organizarlo con IA y editar la plantilla antes de guardarla.</p></div><span class="req-intake-callout-tag">Editable · Guardado en el ticket</span></div>
     <details class="req-section playbook-panel"><summary>Criterios de gestión que debe respetar PM Assistant</summary><p class="muted sm">Aquí puedes registrar cómo clasificas evolutivos, proyectos y deuda técnica, cuándo coordinas con el cliente y cuándo derivas a Tecnología. La IA usa estos criterios en los siguientes análisis. No aprende ni cambia estas reglas automáticamente.</p><textarea id="pmPlaybookDraft" data-ch="pmPlaybookDraft" rows="5" placeholder="Ej. Antes de derivar a Tecnología, confirmar objetivo, flujo esperado, reglas, integración, criterios de aceptación y aprobador. Una consulta técnica preliminar no equivale a una estimación.">${esc(playbook)}</textarea><div class="row wrap"><button class="btn pri" data-act="pmPlaybookSave">Guardar criterios para futuras evaluaciones</button><span class="muted sm">Se guardan solo cuando tú lo confirmas.</span></div></details>
     <div class="slack-list-toolbar"><input type="search" data-ch="intakeSearch" value="${esc(UI.intakeSearch || '')}" placeholder="Buscar ticket, cliente, asunto o formulario…" aria-label="Buscar evaluación de requerimientos"><select data-ch="intakeFilter"><option value="all" ${intakeFilter==='all'?'selected':''}>Todos los requerimientos</option><option value="pending" ${intakeFilter==='pending'?'selected':''}>Pendientes de evaluación</option><option value="evaluated" ${intakeFilter==='evaluated'?'selected':''}>Evaluados</option></select><span class="muted sm">${visibleRows.length} de ${rows.length}</span></div>
-    ${visibleRows.length ? `<div class="triage-list">${visibleRows.map(t => { const d=t.triage&&t.triage.data, busy=UI.busy['triage'+t.id], stale=!!(d && (t.triage.ticketUpdatedAt !== (t.updatedAt || '') || t.triage.slackTs !== (t.lastSlackTs || '0'))); const rec=d&&d.admin_recommendation||{}; const share=d&&(d.message_to_team||d.slack_message)||''; return `<article class="triage-card" data-triage-search="${esc(norm(`${t.id} ${t.client || ''} ${t.subject || ''} ${t.formName || ''}`))}"><div class="triage-card-head"><div><div class="row wrap">${tagT(t.type)} <b>#${t.id}</b> <span class="muted">${esc(t.client||'Sin cliente')}</span></div><h3>${esc(t.subject)}</h3><div class="muted sm">${esc(t.formName||'Formulario sin identificar')} · actualizado ${ago(t.updatedAt)} ${t.requirement?.originalRequest ? '<span class="pill p-green">Texto original agregado</span>' : '<span class="pill p-cliente">Falta pegar requerimiento</span>'} ${stale?'<span class="pill p-cliente">El ticket cambió desde el análisis</span>':''}</div></div><div class="row wrap"><button class="btn" data-act="openTicket" data-id="${t.id}">Abrir ticket</button><button class="btn pri req-complete-btn" data-act="reqComposer" data-id="${t.id}">Completar formato</button><button class="btn sm" data-act="reqStage" data-stage="received" data-id="${t.id}">${t.requirement?.receivedAt ? 'Formato recibido ✓' : '1. Registrar formato recibido'}</button><button class="btn sm" data-act="reqStage" data-stage="understood" data-id="${t.id}" ${t.requirement?.receivedAt ? '' : 'disabled'}>${t.requirement?.understoodAt ? 'Comprensión confirmada ✓' : '2. Confirmar comprensión'}</button><button class="btn pri" data-act="triageEval" data-id="${t.id}" ${busy || aiQuotaRemaining()===0?'disabled':''}>${ic('spark',14)} ${busy?'Evaluando…':aiQuotaRemaining()===0?'Límite por hora':d?'Reevaluar · 1 consulta':'3. Evaluar con IA · 1 consulta'}</button></div></div>
+    ${visibleRows.length ? `<div class="triage-list">${visibleRows.map(t => { const d=t.triage&&t.triage.data, busy=UI.busy['triage'+t.id], stale=!!(d && (t.triage.ticketUpdatedAt !== (t.updatedAt || '') || t.triage.slackTs !== (t.lastSlackTs || '0'))); const rec=d&&d.admin_recommendation||{}; const share=d&&(d.message_to_team||d.slack_message)||''; return `<article class="triage-card" data-triage-search="${esc(norm(`${t.id} ${t.client || ''} ${t.subject || ''} ${t.formName || ''}`))}"><div class="triage-card-head"><div><div class="row wrap">${tagOf(t)} <b>${esc(tRef(t))}</b> <span class="muted">${esc(t.client||'Sin cliente')}</span></div><h3>${esc(t.subject)}</h3><div class="muted sm">${esc(t.formName||'Formulario sin identificar')} · actualizado ${ago(t.updatedAt)} ${t.requirement?.originalRequest ? '<span class="pill p-green">Texto original agregado</span>' : '<span class="pill p-cliente">Falta pegar requerimiento</span>'} ${stale?'<span class="pill p-cliente">El ticket cambió desde el análisis</span>':''}</div></div><div class="row wrap"><button class="btn" data-act="openTicket" data-id="${t.id}">Abrir ticket</button><button class="btn pri req-complete-btn" data-act="reqComposer" data-id="${t.id}">Completar formato</button><button class="btn sm" data-act="reqStage" data-stage="received" data-id="${t.id}">${t.requirement?.receivedAt ? 'Formato recibido ✓' : '1. Registrar formato recibido'}</button><button class="btn sm" data-act="reqStage" data-stage="understood" data-id="${t.id}" ${t.requirement?.receivedAt ? '' : 'disabled'}>${t.requirement?.understoodAt ? 'Comprensión confirmada ✓' : '2. Confirmar comprensión'}</button><button class="btn pri" data-act="triageEval" data-id="${t.id}" ${busy || aiQuotaRemaining()===0?'disabled':''}>${ic('spark',14)} ${busy?'Evaluando…':aiQuotaRemaining()===0?'Límite por hora':d?'Reevaluar · 1 consulta':'3. Evaluar con IA · 1 consulta'}</button></div></div>
       ${d ? `<div class="triage-result"><div class="row wrap"><span class="pill p-inference">${esc(TRIAGE_LABEL[d.classification]||d.classification||'Sin clasificar')}</span><span class="pill ${d.confidence==='alta'?'p-green':d.confidence==='baja'?'p-red':'p-cliente'}">Confianza ${esc(d.confidence||'—')}</span><span class="pill ${d.quality?.status==='completo'?'p-green':d.quality?.status==='insuficiente'?'p-red':'p-cliente'}">Información ${esc(d.quality?.status||'por revisar')} · ${Number(d.quality?.score||0)}%</span></div><p>${esc(d.executive_summary||'')}</p>
       <div class="triage-route"><b>Ruta sugerida: ${esc(ROUTE_LABEL[d.route?.decision]||d.route?.decision||'Por definir')}</b><span>${esc(d.route?.reason||'')}</span><small>Siguiente responsable: ${esc(d.route?.next_owner||'Por definir')} · ${d.route?.ready_for_technology?'Cumple condiciones preliminares para evaluación técnica':'No derivar todavía como solicitud de estimación'}</small></div>
       ${rec.decision||rec.next_action?`<div class="private-recommendation"><div class="row sp"><h4>✦ Recomendación privada para ti</h4><span class="pill p-inference">Solo tú</span></div>${rec.priority?`<p><b>Prioridad sugerida:</b> ${esc(rec.priority)}</p>`:''}${rec.decision?`<p><b>Qué haría:</b> ${esc(rec.decision)}</p>`:''}${rec.why?`<p><b>Por qué:</b> ${esc(rec.why)}</p>`:''}${rec.next_action?`<p><b>Tu siguiente acción:</b> ${esc(rec.next_action)}</p>`:''}${(rec.questions_to_ask||[]).length?`<b>Preguntas que conviene resolver</b><ul>${rec.questions_to_ask.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`:''}${(rec.risks_to_watch||[]).length?`<b>Riesgos a vigilar</b><ul>${rec.risks_to_watch.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`:''}${rec.learning_candidate?`<div class="row wrap"><span class="muted sm">La IA detectó un criterio que podría servir para próximos casos.</span><button class="btn sm" data-act="triageAddRule" data-id="${t.id}">Guardar como criterio</button></div>`:''}</div>`:''}
@@ -2826,7 +2819,7 @@ function defaultRequirement(t) {
     ticketId: String(t.id || ''), externalRef: '', documentStatus: 'Borrador', workflowStage: 'pending', receivedAt: 0, receivedBy: '', understoodAt: 0, understoodBy: '', evaluatedAt: 0, evaluatedBy: '', derivedAt: 0, derivedBy: '',
     originalRequest: '', formattedRequest: '',
     client: t.client || '', platform: '', costCenter: '', clientManager: '', inferenceManager: '', projectManager: meName(),
-    title: t.subject || '', requestDate: t.createdAt ? String(t.createdAt).slice(0,10) : isoDay(new Date()), expectedDate: '', priority: 'Por definir', serviceType: TRIAGE_LABEL[t.triage?.data?.classification] || TYPES[t.type] || '',
+    title: t.subject || '', requestDate: t.createdAt ? String(t.createdAt).slice(0,10) : isoDay(new Date()), expectedDate: '', priority: 'Por definir', serviceType: TRIAGE_LABEL[t.triage?.data?.classification] || kindName(t) || '',
     requesterArea: '', requesterName: ru.name || '', requesterEmail: ru.email || '', approvalArea: '', approvalName: '', approvalEmail: '', tiArea: '', tiName: '', tiEmail: '', technicalContact: '', businessOwner: '',
     currentSituation: '', problemNeed: '', objective: '', affectedUsers: '', impactNoAction: '', currentFlow: '', expectedFlow: '', functionalScope: '', exclusions: '', businessRules: '', alternativeScenarios: '', inputsOutputs: '', functionalRequirements: '', acceptanceCriteria: '',
     platforms: '', integrations: '', dataInvolved: '', dataSecurity: '', performance: '', availability: '', audit: '', compatibility: '',
@@ -2881,7 +2874,7 @@ function requirementDocHTML(t) {
     ['11. Estimación y aprobación técnica', [['Responsable técnico',r.techOwner],['Alternativa técnica',r.technicalSolution],['Factibilidad',r.feasibility],['Esfuerzo estimado',r.effort],['Costo / modalidad',r.cost],['Dependencias técnicas',r.technicalDependencies],['Aprobación TI',r.tiApproval],['Aprobación cliente',r.clientApproval]]],
     ['12. Cierre y entrega', [['Entregables',r.deliverables],['Documentación',r.docsUpdated],['Capacitación',r.training],['Validación del cliente',r.clientValidation],['Fecha de cierre',r.closeDate],['Comentarios',r.comments],['Referencias y adjuntos',r.references]]]
   ];
-  return `<!doctype html><html><head><meta charset="utf-8"><title>Requerimiento ${esc(t.id)}</title><style>body{font-family:Arial,sans-serif;color:#1f2937;font-size:10pt;line-height:1.4}h1{color:#155b8a;font-size:18pt;margin-bottom:4px}h2{font-size:12pt;color:#155b8a;border-bottom:1px solid #8bb7d7;padding-bottom:4px;margin-top:22px}table{width:100%;border-collapse:collapse;margin:8px 0 18px;page-break-inside:auto}tr{page-break-inside:avoid}td{border:1px solid #b7cddd;padding:7px;vertical-align:top}td:first-child{width:28%;font-weight:bold;background:#e8f1f8}p{white-space:pre-wrap;min-height:16px;margin:0}.meta{color:#667085;font-size:9pt}.rule{border:1px solid #d4a63a;background:#fff8e7;padding:10px}</style></head><body><h1>INFERENCE LABS 9 · FORMATO DE REQUERIMIENTOS</h1><p class="meta">Ticket Zendesk #${esc(t.id)} · Cliente ${esc(r.client || 'Por completar')} · Generado ${esc(todayStr())} · </p>${fields.map(([title,rows])=>`<h2>${title}</h2><table>${rows.map(([k,v])=>`<tr><td>${esc(k)}</td><td><p>${esc(v || 'Pendiente de confirmar')}</p></td></tr>`).join('')}</table>`).join('')}<p class="rule"><b>Regla de derivación:</b> no enviar a Tecnología como solicitud de estimación o compromiso hasta definir problema, objetivo, alcance, reglas de negocio, integraciones, dependencias y criterios de aceptación. Se permite una consulta técnica preliminar si se formula una pregunta puntual y se aclara que no aprueba alcance ni estima esfuerzo.</p><p class="meta">Documento de trabajo. La factibilidad, estimación, priorización y aprobación deben ser confirmadas por los responsables correspondientes. Una recomendación de IA no constituye aprobación.</p></body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Requerimiento ${esc(t.id)}</title><style>body{font-family:Arial,sans-serif;color:#1f2937;font-size:10pt;line-height:1.4}h1{color:#155b8a;font-size:18pt;margin-bottom:4px}h2{font-size:12pt;color:#155b8a;border-bottom:1px solid #8bb7d7;padding-bottom:4px;margin-top:22px}table{width:100%;border-collapse:collapse;margin:8px 0 18px;page-break-inside:auto}tr{page-break-inside:avoid}td{border:1px solid #b7cddd;padding:7px;vertical-align:top}td:first-child{width:28%;font-weight:bold;background:#e8f1f8}p{white-space:pre-wrap;min-height:16px;margin:0}.meta{color:#667085;font-size:9pt}.rule{border:1px solid #d4a63a;background:#fff8e7;padding:10px}</style></head><body><h1>INFERENCE LABS 9 · FORMATO DE REQUERIMIENTOS</h1><p class="meta">Ticket Zendesk ${esc(tRef(t))} · Cliente ${esc(r.client || 'Por completar')} · Generado ${esc(todayStr())} · </p>${fields.map(([title,rows])=>`<h2>${title}</h2><table>${rows.map(([k,v])=>`<tr><td>${esc(k)}</td><td><p>${esc(v || 'Pendiente de confirmar')}</p></td></tr>`).join('')}</table>`).join('')}<p class="rule"><b>Regla de derivación:</b> no enviar a Tecnología como solicitud de estimación o compromiso hasta definir problema, objetivo, alcance, reglas de negocio, integraciones, dependencias y criterios de aceptación. Se permite una consulta técnica preliminar si se formula una pregunta puntual y se aclara que no aprueba alcance ni estima esfuerzo.</p><p class="meta">Documento de trabajo. La factibilidad, estimación, priorización y aprobación deben ser confirmadas por los responsables correspondientes. Una recomendación de IA no constituye aprobación.</p></body></html>`;
 }
 function ticketAccessTab(t) {
   if (isSlackOnlyRecord(t)) {
@@ -2947,7 +2940,7 @@ function aiPanel(t) {
   const a = t.ai && t.ai.data, b = UI.busy['ai' + t.id];
   const items = (arr, kind) => (arr || []).map((x, i) => `<div class="aiitem"><div class="tx">${esc(x.texto)}<div>${x.responsable ? ownP(x.responsable) : ''} <span class="muted sm">${x.vence && x.vence !== 'null' ? 'vence ' + fmtDue(x.vence) : ''}</span></div></div><button class="btn sm" data-act="aiAdd" data-id="${t.id}" data-kind="${kind}" data-i="${i}" title="Agregar a Seguimiento">${ic('plus', 13)}</button></div>`).join('');
   return `<div class="row sp ai-panel-heading" style="margin-bottom:10px"><h3>${ic('spark', 16)} Asistente IA privado</h3><span class="muted sm">${t.ai ? ago(t.ai.ts) : ''}</span><button class="ibtn" data-act="aiPanelToggle" title="Ocultar el panel y ampliar el ticket">${ic('chev',14)}</button></div>
-    <button class="btn pri" style="width:100%;justify-content:center" data-act="analyze" data-id="${t.id}" ${b || !canAI() || aiQuotaRemaining()===0 ? 'disabled' : ''}>${b ? '<span class="spin" style="display:inline-block">' + ic('refresh', 14) + '</span> Analizando…' : aiQuotaRemaining()===0 ? 'Límite de IA por hora' : ic('spark', 14) + ' Analizar ticket (Zendesk + Slack)'}</button>
+    <button class="btn pri" style="width:100%;justify-content:center" data-act="analyze" data-id="${t.id}" ${b || !canAI() || aiQuotaRemaining()===0 ? 'disabled' : ''}>${b ? '<span class="spin" style="display:inline-block">' + ic('refresh', 14) + '</span> Analizando…' : aiQuotaRemaining()===0 ? 'Límite de IA por hora' : ic('spark', 14) + (isSlackOnlyRecord(t) ? ' Analizar ticket (Slack)' : ' Analizar ticket (Zendesk + Slack)')}</button>
     ${canAssignTech() ? `<button class="btn" style="width:100%;justify-content:center;margin-top:6px" data-act="techEdit" data-id="${t.id}">${ic('hash', 14)} Asignar responsable técnico${techOf(t).name ? ': ' + esc(trunc(techOf(t).name, 22)) : ''}</button>` : ''}
     <details style="margin:10px 0"><summary>Agregar contexto o instrucción</summary><textarea data-ch="extra" data-id="${t.id}" placeholder="Pega correos, notas de llamada, algo que no esté en Zendesk/Slack…" style="margin-top:8px">${esc(UI.extra[t.id] || '')}</textarea><input type="text" id="aiInstr" placeholder="Instrucción para las respuestas (ej: tono más firme)" style="margin-top:6px"><button class="btn sm" style="margin-top:6px" data-act="analyze" data-id="${t.id}" data-instr="1">Regenerar con instrucción</button></details>
     ${a ? `${a.admin_recommendation ? `<div class="private-recommendation"><h4>✦ Recomendación privada para ti</h4>${a.admin_recommendation.decision ? `<p>${esc(a.admin_recommendation.decision)}</p>` : ''}${a.admin_recommendation.next_action ? `<p><b>Siguiente acción:</b> ${esc(a.admin_recommendation.next_action)}</p>` : ''}${(a.admin_recommendation.questions || []).length ? `<ul>${a.admin_recommendation.questions.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}</div>` : ''}${a.message_to_share ? `<div class="share-message"><div class="row sp"><h4>Mensaje para compartir</h4><button class="btn sm" data-act="copyEl" data-el="ai_share_${t.id}">${ic('copy',13)} Copiar</button></div><pre id="ai_share_${t.id}">${esc(a.message_to_share)}</pre></div>` : ''}<div class="aibox"><h4>En qué estamos</h4><p>${esc(sumOf(t).text || '—')}</p>${sumActions(t)}${a.ultimo_avance ? `<h4 style="margin-top:8px">Último avance</h4><p>${esc(a.ultimo_avance)}</p>` : ''}${a.estado ? `<div class="row" style="margin-top:8px"><span class="muted sm">Estado sugerido:</span><span class="pill p-inference">${esc(a.estado)}</span>${ticketStatusOptions().includes(a.estado) && statusOf(t) !== a.estado ? `<button class="btn sm" data-act="aiState" data-id="${t.id}">Aplicar</button>` : ''}</div>` : ''}</div>
@@ -2957,7 +2950,7 @@ function aiPanel(t) {
       <div class="aibox"><h4>Pendientes</h4>${items(a.pendientes, 'pendiente') || '<div class="muted">—</div>'}</div>
       ${(a.fechas || []).length ? `<div class="aibox"><h4>Fechas detectadas por IA</h4>${a.fechas.map((f, i) => `<div class="aiitem"><div class="tx"><b>${fmtDue(f.fecha)}</b> ${esc(f.hora && f.hora !== 'null' ? f.hora : '')} — ${esc(f.texto)}</div><button class="btn sm" data-act="aiRemind" data-id="${t.id}" data-i="${i}" title="Crear recordatorio">${ic('bell', 13)}</button></div>`).join('')}</div>` : ''}
       ${(a.respuestas || []).length ? `<div class="aibox"><h4>Respuestas sugeridas</h4>${a.respuestas.map((r, i) => `<div class="reply"><b>${esc(r.titulo)}</b><pre id="rp_${t.id}_${i}">${esc(r.texto)}</pre><div class="row"><button class="btn sm" data-act="copyEl" data-el="rp_${t.id}_${i}">${ic('copy', 13)} Copiar</button><button class="btn sm" data-act="aiToTpl" data-id="${t.id}" data-i="${i}">Llevar a Plantillas</button></div></div>`).join('')}</div>` : ''}` :
-    `<div class="empty" style="padding:24px 4px">${b ? 'Analizando Zendesk y Slack…' : 'Pulsa «Analizar» para recibir recomendaciones. Nada se aplica hasta que confirmes cada acción con sus botones.'}</div>`}`;
+    `<div class="empty" style="padding:24px 4px">${b ? 'Analizando…' : 'Pulsa «Analizar» para recibir recomendaciones. Nada se aplica hasta que confirmes cada acción con sus botones.'}</div>`}`;
 }
 
 /* ---------- pendientes globales ---------- */
@@ -2972,20 +2965,20 @@ function pendingView() {
   const ch = (k, v, l) => `<button class="chip ${f[k] === v ? 'on' : ''}" data-act="pendF" data-k="${k}" data-v="${v}">${l}</button>`;
   return `<div class="page"><h1>Pendientes y siguientes pasos</h1><p class="lead">Todo lo abierto en tus tickets, con responsable (cliente o Inference).</p>
     <div class="fbar" style="margin-bottom:14px">${ch('owner', '', 'Todos')}${ch('owner', 'cliente', 'Del cliente')}${ch('owner', 'inference', 'De Inference')}<span class="muted">|</span>${ch('type', '', 'Todo tipo')}${ch('type', 'siguiente', 'Siguientes pasos')}${ch('type', 'pendiente', 'Pendientes')}<span class="muted">|</span><label class="row sm"><input type="checkbox" data-ch="pendOver" ${f.overdue ? 'checked' : ''}> Solo vencidos</label></div>
-    ${list.length ? `<table class="tb"><thead><tr><th></th><th>Ticket</th><th>Cliente</th><th>Tipo</th><th>Descripción</th><th>Resp.</th><th>Vence</th></tr></thead><tbody>${list.map(({ t, s }) => `<tr><td><input type="checkbox" data-ch="stepDone" data-id="${t.id}" data-sid="${s.id}"></td><td style="white-space:nowrap">${tagT(t.type)} <a href="#" data-act="openTicket" data-id="${t.id}"><b>#${t.id}</b></a></td><td>${esc(t.client || '—')}</td><td>${s.type === 'pendiente' ? 'Pendiente' : 'Siguiente paso'}</td><td>${esc(s.text)}</td><td>${ownP(s.owner)}</td><td class="num" ${s.due && parseDue(s.due) < new Date() ? 'style="color:var(--red);font-weight:600"' : ''}>${fmtDue(s.due)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No hay pendientes con estos filtros.</div>'}</div>`;
+    ${list.length ? `<table class="tb"><thead><tr><th></th><th>Ticket</th><th>Cliente</th><th>Tipo</th><th>Descripción</th><th>Resp.</th><th>Vence</th></tr></thead><tbody>${list.map(({ t, s }) => `<tr><td><input type="checkbox" data-ch="stepDone" data-id="${t.id}" data-sid="${s.id}"></td><td style="white-space:nowrap">${tagOf(t)} <a href="#" data-act="openTicket" data-id="${t.id}"><b>${esc(tRef(t))}</b></a></td><td>${esc(t.client || '—')}</td><td>${s.type === 'pendiente' ? 'Pendiente' : 'Siguiente paso'}</td><td>${esc(s.text)}</td><td>${ownP(s.owner)}</td><td class="num" ${s.due && parseDue(s.due) < new Date() ? 'style="color:var(--red);font-weight:600"' : ''}>${editBtn(t.id, s.id, s.due ? fmtDue(s.due) : 'sin fecha', 'Cambiar la fecha')}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No hay pendientes con estos filtros.</div>'}</div>`;
 }
 
 /* ---------- update del día ---------- */
 function dailyRows() {
   let list = Object.values(S.tickets).filter(t => !t.zdClosed);
   if (UI.daily.scope !== 'all') { const d = findDash(UI.daily.scope); if (d) { const ids = new Set(filterTickets(d.filters).map(t => t.id)); list = list.filter(t => ids.has(t.id)); } }
-  return list.sort((a, b) => a.client.localeCompare(b.client) || a.id - b.id).map(t => {
+  return list.sort((a, b) => String(a.client || '').localeCompare(String(b.client || '')) || String(a.id).localeCompare(String(b.id), 'es', { numeric: true })).map(t => {
     const ns = nextStep(t), o = openSteps(t);
     return { t, st: statusOf(t), ns, lp: lastPublic(t), nc: o.filter(s => s.owner === 'cliente').length, ni: o.filter(s => s.owner === 'inference').length };
   });
 }
-const lastMove = r => r.lp ? `${r.lp.side === 'cliente' ? 'Cliente' : 'Inference'} ${ago(r.lp.at)}` : 'sin movimientos';
-const dailyLine = r => `Ticket #${r.t.id} | ${r.t.type.toUpperCase()} | ${r.t.client || '-'} | Estado: ${r.st} | Siguiente: ${r.ns ? r.ns.text + ' (' + OWN[r.ns.owner] + ')' : 'sin definir (último: ' + lastMove(r) + ')'}${r.ns && r.ns.due ? ' | Vence: ' + fmtDue(r.ns.due) : ''}`;
+const lastMove = r => isSlackOnlyRecord(r.t) ? (lastActivity(r.t) ? `Slack ${ago(lastActivity(r.t))}` : 'sin movimientos') : r.lp ? `${r.lp.side === 'cliente' ? 'Cliente' : 'Inference'} ${ago(r.lp.at)}` : 'sin movimientos';
+const dailyLine = r => `Ticket ${esc(tRef(r.t))} | ${kindOf(r.t).toUpperCase()} | ${r.t.client || '-'} | Estado: ${r.st} | Siguiente: ${r.ns ? r.ns.text + ' (' + OWN[r.ns.owner] + ')' : 'sin definir (último: ' + lastMove(r) + ')'}${r.ns && r.ns.due ? ' | Vence: ' + fmtDue(r.ns.due) : ''}`;
 function dailyView() {
   const rows = dailyRows();
   const scopes = [['all', 'Todos los tickets abiertos'], ...S.folders.flatMap(f => f.dashboards.map(d => [d.id, f.name + ' / ' + d.name]))];
@@ -2993,7 +2986,7 @@ function dailyView() {
     <div class="row wrap" style="margin-bottom:14px"><select style="max-width:360px" data-ch="dailyScope">${scopes.map(s => `<option value="${esc(s[0])}" ${UI.daily.scope === s[0] ? 'selected' : ''}>${esc(s[1])}</option>`).join('')}</select>
       <button class="btn pri" data-act="dailyCopy">${ic('copy', 14)} Copiar texto</button><button class="btn" data-act="dailyCopyHTML">${ic('copy', 14)} Copiar tabla</button>${isAdmin() ? `<button class="btn" data-act="dailyAI" ${UI.busy.daily ? 'disabled' : ''}>${ic('spark', 14)} ${UI.busy.daily ? 'Redactando…' : 'Resumen con IA'}</button>` : ''}</div>
     ${isAdmin() && UI.dailyText ? `<div class="aibox"><h4>Resumen del día (IA)</h4><pre class="pre" id="dailyAI">${esc(UI.dailyText)}</pre><button class="btn sm" style="margin-top:8px" data-act="copyEl" data-el="dailyAI">${ic('copy', 13)} Copiar</button></div>` : ''}
-    ${rows.length ? `<table class="tb"><thead><tr><th>Ticket</th><th>Tipo</th><th>Cliente</th><th>Estado</th><th>Siguiente paso</th><th>Resp.</th><th>Vence</th><th>Último movimiento</th><th>Abiertos (cliente / Inference)</th></tr></thead><tbody>${rows.map(r => `<tr class="click" data-act="openTicket" data-id="${r.t.id}"><td class="num"><b>#${r.t.id}</b></td><td>${tagT(r.t.type)}</td><td>${esc(r.t.client || '—')}</td><td><span class="pill ${r.st === 'Esperando cliente' ? 'p-cliente' : 'p-inference'}">${esc(r.st)}</span></td><td>${r.ns ? esc(r.ns.text) : '<span class="muted">sin definir</span>'}</td><td>${r.ns ? ownP(r.ns.owner) : ''}</td><td class="num">${r.ns ? fmtDue(r.ns.due) : ''}</td><td class="muted sm">${esc(lastMove(r))}</td><td class="num">${r.nc} / ${r.ni}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No hay tickets abiertos.</div>'}</div>`;
+    ${rows.length ? `<table class="tb"><thead><tr><th>Ticket</th><th>Tipo</th><th>Cliente</th><th>Estado</th><th>Siguiente paso</th><th>Resp.</th><th>Vence</th><th>Último movimiento</th><th>Abiertos (cliente / Inference)</th></tr></thead><tbody>${rows.map(r => `<tr class="click" data-act="openTicket" data-id="${r.t.id}"><td class="num"><b>${esc(tRef(r.t))}</b></td><td>${tagOf(r.t)}</td><td>${esc(r.t.client || '—')}</td><td><span class="pill ${r.st === 'Esperando cliente' ? 'p-cliente' : 'p-inference'}">${esc(r.st)}</span></td><td>${r.ns ? esc(r.ns.text) : '<span class="muted">sin definir</span>'}</td><td>${r.ns ? ownP(r.ns.owner) : ''}</td><td class="num">${r.ns ? fmtDue(r.ns.due) : ''}</td><td class="muted sm">${esc(lastMove(r))}</td><td class="num">${r.nc} / ${r.ni}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No hay tickets abiertos.</div>'}</div>`;
 }
 
 /* ---------- plantillas globales ---------- */
@@ -3006,8 +2999,8 @@ function templatesView() {
 
 /* ---------- archivo ---------- */
 function archiveView() {
-  return `<div class="page"><h1>Archivo de cierres</h1><p class="lead">Solo se conserva el resumen final; el resto de la información del ticket se borra al archivar.</p>
-    ${S.archive.length ? S.archive.map((a, i) => `<div class="card" style="margin-bottom:12px"><div class="row sp"><div>${tagT(a.type || 'pry')} <b>#${esc(a.id)}</b> ${esc(a.subject)} <span class="muted sm">· ${esc(a.client || '')} · cerrado ${esc((a.closedAt || '').slice(0, 10))}</span></div><div class="row"><button class="btn sm" data-act="archCopy" data-i="${i}">${ic('copy', 13)}</button><button class="btn sm" data-act="archDl" data-i="${i}">${ic('down', 13)} .md</button><button class="btn sm danger" data-act="archDel" data-i="${i}">${ic('trash', 13)}</button></div></div><details><summary>Ver resumen</summary><pre class="pre" style="margin-top:8px">${esc(a.summary)}</pre></details></div>`).join('') : '<div class="empty">Aún no has archivado tickets.</div>'}</div>`;
+  return `<div class="page"><h1>Archivo de cierres</h1><p class="lead">De los tickets de Zendesk se conserva solo el resumen final. Los de Slack guardan su ficha y se pueden reabrir.</p>
+    ${S.archive.length ? S.archive.map((a, i) => `<div class="card" style="margin-bottom:12px"><div class="row sp"><div>${tagT(a.type || 'pry')} <b>${esc(a.code || '#' + a.id)}</b> ${esc(a.subject)} <span class="muted sm">· ${esc(a.client || '')} · cerrado ${esc((a.closedAt || '').slice(0, 10))}</span></div><div class="row">${isAdmin() && slackDone(S.tickets[a.id]) && S.archive.findIndex(x => x.id === a.id) === i ? `<button class="btn sm" data-act="slackReopen" data-id="${esc(a.id)}">Reabrir ticket</button>` : ''}<button class="btn sm" data-act="archCopy" data-i="${i}">${ic('copy', 13)}</button><button class="btn sm" data-act="archDl" data-i="${i}">${ic('down', 13)} .md</button><button class="btn sm danger" data-act="archDel" data-i="${i}">${ic('trash', 13)}</button></div></div><details><summary>Ver resumen</summary><pre class="pre" style="margin-top:8px">${esc(a.summary)}</pre></details></div>`).join('') : '<div class="empty">Aún no has archivado tickets.</div>'}</div>`;
 }
 
 /* ---------- modelo de IA ---------- */
@@ -3181,8 +3174,8 @@ function statusView() {
     const area = (r.area || d.area) ;
     const ticketCell = t.manualStatus
       ? `<b>${t.ticketNo ? '#' + esc(t.ticketNo) : 'Manual'}</b><span class="st-manual-badge">MANUAL</span>`
-      : (canViewModule('ticket') ? `<a href="#" data-act="openTicket" data-id="${esc(t.id)}"><b>#${esc(t.id)}</b></a>` : `<b>#${esc(t.id)}</b>`);
-    return `<tr><td class="num">${ticketCell}<div class="muted sm">${esc((TYPES[t.type] || t.type || '').toUpperCase())}</div></td>
+      : (canViewModule('ticket') ? `<a href="#" data-act="openTicket" data-id="${esc(t.id)}"><b>${esc(tRef(t))}</b></a>` : `<b>${esc(tRef(t))}</b>`);
+    return `<tr><td class="num">${ticketCell}<div class="muted sm">${esc((kindName(t) || t.type || '').toUpperCase())}</div></td>
       <td>${esc(tplVars(t).asunto)}${t.updatedBy ? `<div class="muted xs">Modificado por ${esc(prettyUser(t.updatedBy))} · ${esc(ago(t.updatedAtAudit||0))}</div>` : ''}</td>
       <td>${edit ? txt('area', d.area) : esc(area || '—')}</td>
       <td style="white-space:nowrap">${edit || canEdit() ? `<span class="st-dot" style="background:${repColor(est)}"></span><select class="noprint" data-ch="repField" data-id="${t.id}" data-k="estado" title="Cambiar el estado de este requerimiento"><option value="">Auto · ${esc(repEstado({ ...t, rep: { ...r, estado: '' } }))}</option>${REP_STATES.map(([n]) => `<option ${r.estado === n ? 'selected' : ''}>${n}</option>`).join('')}</select><span class="onlyprint">${esc(est)}</span>` : `<span class="st-dot" style="background:${repColor(est)}"></span>${esc(est)}`}${!t.manualStatus && allGaps(t).length ? `<div class="noprint"><span class="gap" title="${esc(allGaps(t).join(' · '))}">⚠ ${allGaps(t).length} por completar</span></div>` : ''}</td>
@@ -3221,7 +3214,7 @@ function statusView() {
         <div class="st-h used"><div class="muted sm">Horas utilizadas este mes</div><b>${fmtH(used).replace(' h', '')}</b><div class="muted sm">Total horas utilizadas</div></div>
         <div class="st-h bal ${saldo !== null && saldo >= 0 ? 'pos' : ''}"><div class="muted sm">Horas disponibles (saldo)</div><b style="color:${saldo === null ? 'var(--muted)' : saldo >= 0 ? 'var(--green)' : 'var(--red)'}">${saldo === null ? '—' : fmtH(saldo).replace(' h', '')}</b><div class="muted sm">Saldo restante</div></div></div>
         ${hourPackBar}<div class="muted sm" style="margin-top:8px">${ic('clock', 13)} Consumo calculado sumando los registros de tiempo y los ajustes manuales de todos los requerimientos del cliente. Alertas configuradas a ${one ? fmtH(packInfo.threshold) : '2 h'} del límite.</div></div></div>
-    ${(() => { const gl = list.filter(t => !t.manualStatus && allGaps(t).length); return gl.length ? `<details class="noprint gapdet" style="margin-bottom:12px"><summary><b>Por completar (${gl.length} ticket${gl.length > 1 ? 's' : ''})</b> — datos que faltan para que el reporte esté completo</summary><table class="tb"><tbody>${gl.map(t => `<tr class="click" data-act="openTicket" data-id="${t.id}"><td class="num"><b>#${t.id}</b></td><td>${gapChips(t, 6)}</td></tr>`).join('')}</tbody></table></details>` : ''; })()}
+    ${(() => { const gl = list.filter(t => !t.manualStatus && allGaps(t).length); return gl.length ? `<details class="noprint gapdet" style="margin-bottom:12px"><summary><b>Por completar (${gl.length} ticket${gl.length > 1 ? 's' : ''})</b> — datos que faltan para que el reporte esté completo</summary><table class="tb"><tbody>${gl.map(t => `<tr class="click" data-act="openTicket" data-id="${t.id}"><td class="num"><b>${esc(tRef(t))}</b></td><td>${gapChips(t, 6)}</td></tr>`).join('')}</tbody></table></details>` : ''; })()}
     <div class="st-bar">Seguimiento de requerimientos</div>
     ${rows.length ? `<table class="st-table"><thead><tr><th>N°</th><th>Requerimiento</th><th>Área / Impacto</th><th>Estado</th><th>Responsable de actividades / Dependencia</th><th>Horas estimadas</th><th>Horas consumidas este mes</th><th>Situación actual</th><th>Próxima acción</th><th class="noprint"></th></tr></thead><tbody>${trs}</tbody></table>` : '<div class="empty">No hay requerimientos para este cliente con estos filtros.</div>'}
     <div class="st-foot"><div class="st-legend">${REP_STATES.map(([n, c]) => `<span><i class="st-dot" style="background:${c}"></i>${n}</span>`).join('')}</div><div class="st-total">Total horas estimadas de los requerimientos: <b>${fmtH(estTotal)}</b>${Math.abs(estTotal - estCalc) > 1e-9 ? ` <span class="muted sm noprint" title="Suma de las horas de los tickets mostrados">(suma de tickets: ${fmtH(estCalc)})</span>` : ''}</div></div></div>`;
@@ -3258,7 +3251,7 @@ function clientStatusView() {
         return {
           id: String(t.id), recordId: String(t.id), client: String(t.client || ''),
           ticketNo: String(t.ticketNo || (t.manualStatus ? '' : t.id || '')),
-          subject: String(t.subject || 'Requerimiento'), type: String(t.type || ''),
+          subject: String(t.subject || 'Requerimiento'), type: String(kindOf(t) || ''),
           status: String(published && u.status || repEstado(t) || 'En seguimiento'),
           summary: published ? String(u.summary || '') : '',
           current: published ? String(u.current || '') : '',
@@ -3400,7 +3393,8 @@ function ensureSlackOnlyTicket(channel, client, title = '') {
     zdClosed: false,
     lastSlackTs: old.lastSlackTs || '0',
     createdAt: old.createdAt || new Date(Number(channel.created || Math.floor(now / 1000)) * 1000).toISOString(),
-    updatedAt: new Date(now).toISOString(),
+    updatedAt: old.updatedAt || new Date(now).toISOString(),
+    ...(old.slackClosed ? { slackClosed: null, closedAt: 0, internal: old.internal === 'Cerrado' ? '' : old.internal } : {}),
     tags: Array.isArray(old.tags) ? old.tags : [],
     custom_fields: [],
     steps: Array.isArray(old.steps) ? old.steps : [],
@@ -3581,7 +3575,7 @@ function slackClientCreateModal(channelId, draft = {}) {
     <p class="muted xs" style="margin:6px 0 0">El nombre quedará disponible para asignaciones, filtros, seguimiento y reportes. No se creará ningún usuario ni cuenta de Slack.</p>
     <div class="row sp" style="margin-top:16px"><button class="btn" data-act="slackClientCreateCancel">Volver</button><button class="btn pri" data-act="slackClientCreateSave">Crear cliente y asignar</button></div>`);
 }
-function toggleSlackNoTicket(channelId, add = true, assignedClient = '', assignedTitle = '', assignedType = 'evo') {
+function toggleSlackNoTicket(channelId, add = true, assignedClient = '', assignedTitle = '', assignedType = '') {
   const activeModule = moduleForRoute();
   if (!isAdmin()) return toast('Solo el administrador principal puede aprobar o retirar tickets solo Slack.', 'err');
   if (!canEditModule(activeModule)) return toast('No tienes permiso para administrar los canales de Slack.', 'err');
@@ -3594,6 +3588,7 @@ function toggleSlackNoTicket(channelId, add = true, assignedClient = '', assigne
   }
   S.slackSpaces = S.slackSpaces || {};
   let space = S.slackSpaces[id] || {};
+  assignedType = slackTypeCode(assignedType || space.typeCode, '', channel).toLowerCase();
   if (add) {
     const client = String(assignedClient || (space.clients || [])[0] || channel.slackClient || channel.client || channel.name || '').trim();
     const title = String(assignedTitle || space.title || '').trim();
@@ -3640,7 +3635,7 @@ function slackLinkTicketModal(channelId) {
   const c = C.channels.find(x=>x.id===channelId); if (!c) return;
   if (c.is_member === false) return toast('Invita primero al bot de PM Hub a este canal de Slack.', 'err');
   const list = Object.values(S.tickets).filter(t => !isSlackOnlyRecord(t)).sort((a,b)=>String(a.client||'').localeCompare(String(b.client||''),'es') || Number(b.id)-Number(a.id));
-  openModal(`<div class="row sp"><h2>Vincular #${esc(c.name)}</h2><button class="btn" data-act="closeModal">Cerrar</button></div><p class="muted sm">El canal dejará de aparecer en «Slack sin ticket» y quedará asociado al requerimiento seleccionado.</p><label class="lb">Ticket Zendesk<select id="sl_ticket">${list.map(t=>`<option value="${esc(t.id)}">#${esc(t.id)} · ${esc(t.client||'Sin cliente')} · ${esc(trunc(t.subject,70))}</option>`).join('')}</select></label><div class="row sp" style="margin-top:14px"><span class="muted sm">Se registrará quién realizó el vínculo.</span><button class="btn pri" data-act="slackLinkTicketSave" data-channel="${esc(channelId)}" ${list.length?'':'disabled'}>Vincular canal</button></div>`);
+  openModal(`<div class="row sp"><h2>Vincular #${esc(c.name)}</h2><button class="btn" data-act="closeModal">Cerrar</button></div><p class="muted sm">El canal dejará de aparecer en «Slack sin ticket» y quedará asociado al requerimiento seleccionado.</p><label class="lb">Ticket Zendesk<select id="sl_ticket">${list.map(t=>`<option value="${esc(t.id)}">${esc(tRef(t))} · ${esc(t.client||'Sin cliente')} · ${esc(trunc(t.subject,70))}</option>`).join('')}</select></label><div class="row sp" style="margin-top:14px"><span class="muted sm">Se registrará quién realizó el vínculo.</span><button class="btn pri" data-act="slackLinkTicketSave" data-channel="${esc(channelId)}" ${list.length?'':'disabled'}>Vincular canal</button></div>`);
 }
 
 /* ================= GANTT + PLAN (dentro del ticket) ================= */
@@ -3730,9 +3725,9 @@ function planTemplateModal() {
 /* ================= CALENDARIO (entregas, hitos y tareas) ================= */
 function evChip(e) {
   const t = e.t, who = e.who ? `[${e.who.split(' ')[0]}] ` : '';
-  const txt = `#${t.id} ${e.kind === 'entrega' ? 'Entrega' : who + trunc(e.label, 28)}`;
-  const st = e.kind === 'entrega' ? `background:var(--${t.type})` : `border-left:3px solid var(--${t.type})`;
-  return `<a href="#" class="ev ev-${e.kind}" style="${st}" data-act="openTicket" data-id="${t.id}" title="${esc(`#${t.id} ${t.client ? t.client + ' · ' : ''}${t.subject} — ${e.label}${e.area ? ' · ' + e.area : ''}${e.who ? ' · ' + e.who : ''}`)}">${esc(txt)}</a>`;
+  const txt = `${esc(tRef(t))} ${e.kind === 'entrega' ? 'Entrega' : who + trunc(e.label, 28)}`;
+  const st = e.kind === 'entrega' ? `background:var(--${kindOf(t)})` : `border-left:3px solid var(--${kindOf(t)})`;
+  return `<a href="#" class="ev ev-${e.kind}" style="${st}" data-act="openTicket" data-id="${t.id}" title="${esc(`${esc(tRef(t))} ${t.client ? t.client + ' · ' : ''}${t.subject} — ${e.label}${e.area ? ' · ' + e.area : ''}${e.who ? ' · ' + e.who : ''}`)}">${esc(txt)}</a>`;
 }
 function calView() {
   const f = UI.cal, first = new Date(f.y, f.m, 1), off = (first.getDay() + 6) % 7, nd = new Date(f.y, f.m + 1, 0).getDate();
@@ -3752,14 +3747,14 @@ function calView() {
   const sel = (k, opts, ph) => `<select data-ch="calSel" data-k="${k}"><option value="">${ph}</option>${opts.map(o => `<option ${f[k] === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
   const prox = entregas.filter(e => daysTo(e.date) >= -30).slice(0, 14).map(e => {
     const n = daysTo(e.date), late = n < 0;
-    return `<tr class="click" data-act="openTicket" data-id="${e.t.id}"><td class="num" style="white-space:nowrap"><b>${fmtDue(e.date)}</b></td><td><span class="pill ${late ? 'p-red' : n <= 7 ? 'p-cliente' : 'p-grey'}">${late ? `atrasado ${-n} d` : n === 0 ? 'hoy' : `en ${n} d`}</span></td><td>${tagT(e.t.type)} <b>#${e.t.id}</b></td><td>${esc(e.t.client || '—')}</td><td>${esc(trunc(tplVars(e.t).asunto, 60))}</td></tr>`;
+    return `<tr class="click" data-act="openTicket" data-id="${e.t.id}"><td class="num" style="white-space:nowrap"><b>${fmtDue(e.date)}</b></td><td><span class="pill ${late ? 'p-red' : n <= 7 ? 'p-cliente' : 'p-grey'}">${late ? `atrasado ${-n} d` : n === 0 ? 'hoy' : `en ${n} d`}</span></td><td>${tagOf(e.t)} <b>${esc(tRef(e.t))}</b></td><td>${esc(e.t.client || '—')}</td><td>${esc(trunc(tplVars(e.t).asunto, 60))}</td></tr>`;
   }).join('');
   const lim = addDays(td, 30);
   const acts = ev.filter(e => ['tarea', 'hito', 'entregable'].includes(e.kind) && e.date >= td && e.date <= lim).sort((a, b) => a.date.localeCompare(b.date) || KORD[a.kind] - KORD[b.kind]);
   const load = {}; acts.filter(e => e.kind === 'tarea').forEach(e => { const k = e.who || ''; load[k] = (load[k] || 0) + 1; });
   const loadChips = Object.entries(load).sort((a, b) => b[1] - a[1]).map(([k, n]) => k ? `<button class="chip ${f.who === k ? 'on' : ''}" data-act="calWho" data-w="${esc(k)}">${esc(k)} (${n})</button>` : `<span class="muted sm">Sin encargado (${n})</span>`).join(' ');
-  const arows = acts.slice(0, 30).map(e => { const n = daysTo(e.date); return `<tr class="click" data-act="openTicket" data-id="${e.t.id}"><td class="num" style="white-space:nowrap"><b>${fmtDue(e.date)}</b></td><td><span class="pill ${n === 0 ? 'p-cliente' : 'p-grey'}">${n === 0 ? 'hoy' : `en ${n} d`}</span></td><td>${tagT(e.t.type)} <b>#${e.t.id}</b> <span class="muted sm">${esc(trunc(e.t.client || '', 16))}</span></td><td>${esc(trunc(e.label, 70))}</td><td>${esc(e.area || '—')}</td><td>${esc(e.who || '—')}</td><td class="muted sm">${KIND_LABEL[e.kind]}</td></tr>`; }).join('');
-  const mrows = miss.slice(0, 60).map(t => `<tr><td style="white-space:nowrap">${tagT(t.type)} <a href="#" data-act="openTicket" data-id="${t.id}"><b>#${t.id}</b></a></td><td>${esc(t.client || '—')}</td><td>${esc(trunc(tplVars(t).asunto, 50))}</td><td>${t.dateAsked ? `<span class="pill p-cliente">pedida ${ago(t.dateAsked)}</span>` : `<button class="btn sm" data-act="markAsked" data-id="${t.id}">Marcar pedida</button>`}</td><td style="width:140px"><input type="date" data-ch="delivery" data-id="${t.id}" title="Fecha de cierre"></td></tr>`).join('');
+  const arows = acts.slice(0, 30).map(e => { const n = daysTo(e.date); return `<tr class="click" data-act="openTicket" data-id="${e.t.id}"><td class="num" style="white-space:nowrap"><b>${fmtDue(e.date)}</b></td><td><span class="pill ${n === 0 ? 'p-cliente' : 'p-grey'}">${n === 0 ? 'hoy' : `en ${n} d`}</span></td><td>${tagOf(e.t)} <b>${esc(tRef(e.t))}</b> <span class="muted sm">${esc(trunc(e.t.client || '', 16))}</span></td><td>${esc(trunc(e.label, 70))}</td><td>${esc(e.area || '—')}</td><td>${esc(e.who || '—')}</td><td class="muted sm">${KIND_LABEL[e.kind]}</td></tr>`; }).join('');
+  const mrows = miss.slice(0, 60).map(t => `<tr><td style="white-space:nowrap">${tagOf(t)} <a href="#" data-act="openTicket" data-id="${t.id}"><b>${esc(tRef(t))}</b></a></td><td>${esc(t.client || '—')}</td><td>${esc(trunc(tplVars(t).asunto, 50))}</td><td>${t.dateAsked ? `<span class="pill p-cliente">pedida ${ago(t.dateAsked)}</span>` : `<button class="btn sm" data-act="markAsked" data-id="${t.id}">Marcar pedida</button>`}</td><td style="width:140px"><input type="date" data-ch="delivery" data-id="${t.id}" title="Fecha de cierre"></td></tr>`).join('');
   return `<div class="page" style="max-width:1400px"><div style="margin-bottom:12px"><h1>Calendario</h1><div class="muted">Entregas, hitos y tareas de todos los tickets, con su área y encargado. Las fechas salen de Zendesk, del plan de cada ticket y de los pasos de Seguimiento.</div></div>
     <div class="fbar" style="margin-bottom:12px"><button class="btn" data-act="calNav" data-n="-1">‹</button><b style="min-width:150px;text-align:center">${esc(cap(title))}</b><button class="btn" data-act="calNav" data-n="1">›</button><button class="btn" data-act="calNav" data-n="0">Hoy</button><span class="muted">|</span>${chips}
       ${sel('area', allAreas(), 'Todas las áreas')}${sel('who', allWho(), 'Todos los encargados')}<span class="muted">|</span>
@@ -3798,17 +3793,17 @@ function taskProg(t) {
   return `${its.length}${late ? ` <span style="color:var(--red);font-weight:600">(${late} venc.)</span>` : ''}`;
 }
 const PCOLS = [
-  ['tipo', 'Tipo', t => tagT(t.type)],
-  ['num', '#', t => `<b>#${t.id}</b>`, 'num'],
+  ['tipo', 'Tipo', t => tagOf(t)],
+  ['num', '#', t => `<b>${esc(tRef(t))}</b>`, 'num'],
   ['asunto', 'Asunto', t => esc(t.subject), '', 'max-width:340px'],
   ['cliente', 'Cliente', t => esc(t.client || '—')],
   ['zd', 'Zendesk', t => stDot(t.zdStatus) + esc(t.zdStatus)],
   ['estado', 'Estado interno', t => { const st = statusOf(t); return `<span class="pill ${st === 'Esperando cliente' ? 'p-cliente' : st === 'Cerrado' ? 'p-grey' : 'p-inference'}">${esc(st)}</span>`; }],
   ['rep', 'Estado del reporte', t => `<span class="st-dot" style="background:${repColor(repEstado(t))}"></span>${esc(repEstado(t))}`],
-  ['siguiente', 'Siguiente paso', t => { const ns = nextStep(t); return ns ? esc(trunc(ns.text, 90)) : '<span class="muted">—</span>'; }, '', 'max-width:300px'],
+  ['siguiente', 'Siguiente paso', t => { const ns = nextStep(t); return ns ? editBtn(t.id, ns.id, esc(trunc(ns.text, 90)), 'Modificar el siguiente paso') : editBtn(t.id, 'new', '<span class="muted">agregar</span>', 'Agregar siguiente paso'); }, '', 'max-width:300px'],
   ['resp', 'Resp.', t => { const ns = nextStep(t); return ns ? ownP(ns.owner) : ''; }],
-  ['vence', 'Vence', t => { const ns = nextStep(t); return ns ? fmtDue(ns.due) : ''; }, 'num'],
-  ['entrega', 'Entrega', entregaCell, 'num'],
+  ['vence', 'Vence', t => { const ns = nextStep(t); return ns ? editBtn(t.id, ns.id, ns.due ? fmtDue(ns.due) : '<span class="muted">sin fecha</span>', 'Cambiar la fecha') : ''; }, 'num'],
+  ['entrega', 'Entrega', t => editBtn(t.id, 'close', entregaCell(t), 'Cambiar la fecha de cierre'), 'num'],
   ['hitos', 'Hitos', t => itemProg(t, 'hito'), 'num'],
   ['entregables', 'Entregables', t => itemProg(t, 'entregable'), 'num'],
   ['tareas', 'Tareas abiertas', taskProg, 'num'],
@@ -3823,13 +3818,13 @@ const PCOLS = [
 const PCOLS_DEF = ['tipo', 'num', 'asunto', 'cliente', 'estado', 'situacion', 'siguiente', 'encargados', 'tech', 'vence', 'entrega', 'faltan', 'flags'];
 const diasTxt = i => { const n = daysTo(i.end); return n < 0 ? `hace ${-n} d` : n === 0 ? 'hoy' : `en ${n} d`; };
 const ICOLS = [
-  ['tipo', 'Tipo', i => tagT(i.t.type)],
-  ['num', '#', i => `<b>#${i.t.id}</b>`, 'num'],
+  ['tipo', 'Tipo', i => tagOf(i.t)],
+  ['num', '#', i => `<b>${esc(tRef(i.t))}</b>`, 'num'],
   ['asunto', 'Ticket', i => esc(trunc(tplVars(i.t).asunto, 60))],
   ['cliente', 'Cliente', i => esc(i.t.client || '—')],
   ['item', 'Ítem', i => `${esc(i.title)}${i.main ? ' <span class="pill p-grey">entrega final</span>' : ''}`],
   ['inicio', 'Inicio', i => fmtDue(i.start), 'num'],
-  ['fin', 'Fin', i => fmtDue(i.end), 'num'],
+  ['fin', 'Fin', i => editBtn(i.t.id, i.id, fmtDue(i.end), 'Cambiar la fecha'), 'num'],
   ['dias', 'Faltan', i => diasTxt(i), 'num'],
   ['estado', 'Estado', i => statePill(itemState(i))],
   ['area', 'Área', i => esc(i.area || '—')],
@@ -3853,22 +3848,22 @@ function kpiVal(k, l, its) {
 }
 function dashView() {
   const id = UI.route.id, d = id === 'all' ? null : findDash(id), f = d ? d.filters : UI.fAll, v = viewOf(d);
-  const list = filterTickets(f), its = list.flatMap(ticketItems);
+  const list = filterTickets(f, true), its = list.flatMap(t => ticketItems(t));
   const clients = [...new Set(Object.values(S.tickets).map(t => t.client).filter(Boolean))].sort();
   const tree = `<aside class="tree"><h3><span>Vistas guardadas</span><button class="ibtn" data-act="newFolder" title="Nueva carpeta">${ic('plus', 15)}</button></h3>
     <div class="tn ${id === 'all' ? 'on' : ''}" data-act="selectDash" data-id="all">${ic('layout', 15)}<span>Todos los tickets</span><span class="c">${Object.values(S.tickets).filter(showTicket).length}</span></div>
     ${S.folders.map(fo => `<div class="tn f" data-act="toggleFolder" data-id="${fo.id}"><span class="chev ${fo.open ? '' : 'closed'}">${ic('chev', 14)}</span>${ic('folder', 15)}<span>${esc(fo.name)}</span><span class="acts">
         <button class="ibtn" data-act="newDash" data-id="${fo.id}" title="Nueva vista">${ic('plus', 14)}</button><button class="ibtn" data-act="renFolder" data-id="${fo.id}" title="Renombrar">${ic('edit', 14)}</button><button class="ibtn" data-act="delFolder" data-id="${fo.id}" title="Eliminar">${ic('trash', 14)}</button></span></div>
-      ${fo.open ? fo.dashboards.map(da => `<div class="tn d ${id === da.id ? 'on' : ''}" data-act="selectDash" data-id="${da.id}"><span>${esc(da.name)}</span><span class="c">${filterTickets(da.filters).length}</span><span class="acts"><button class="ibtn" data-act="renDash" data-id="${da.id}" title="Renombrar">${ic('edit', 14)}</button><button class="ibtn" data-act="delDash" data-id="${da.id}" title="Eliminar">${ic('trash', 14)}</button></span></div>`).join('') : ''}`).join('')}
+      ${fo.open ? fo.dashboards.map(da => `<div class="tn d ${id === da.id ? 'on' : ''}" data-act="selectDash" data-id="${da.id}"><span>${esc(da.name)}</span><span class="c">${filterTickets(da.filters, true).length}</span><span class="acts"><button class="ibtn" data-act="renDash" data-id="${da.id}" title="Renombrar">${ic('edit', 14)}</button><button class="ibtn" data-act="delDash" data-id="${da.id}" title="Eliminar">${ic('trash', 14)}</button></span></div>`).join('') : ''}`).join('')}
     </aside>`;
-  const chips = ['pry', 'evo', 'dt'].map(k => `<button class="chip ${(f.types || []).includes(k) ? 'on' : ''}" data-act="dfType" data-t="${k}">${TYPES[k]}</button>`).join('');
+  const chips = ['pry', 'evo', 'dt', 'sop', 'plt', 'dm', 'otro'].filter(k => ['pry', 'evo', 'dt'].includes(k) || (f.types || []).includes(k) || Object.values(S.tickets).some(t => kindOf(t) === k)).map(k => `<button class="chip ${(f.types || []).includes(k) ? 'on' : ''}" data-act="dfType" data-t="${k}">${TYPES[k]}</button>`).join('');
   const sel = (k, opts, ph) => `<select data-ch="dfilter" data-k="${k}"><option value="">${ph}</option>${opts.map(o => `<option value="${esc(o[0])}" ${f[k] === o[0] ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select>`;
   const itemLevel = v.level !== 'proyecto';
-  const extraF = ['owner', 'slack', 'tech', 'zd', 'agent', 'chan'].concat(itemLevel ? ['area', 'who'] : []), nExtra = extraF.filter(k => f[k]).length, showExtra = UI.moreFilters || nExtra > 0;
-  const bar = `<div class="fbar"><input type="text" class="f-q" data-ch="dfilter" data-k="q" placeholder="Buscar por número, asunto o cliente" value="${esc(f.q || '')}">${sel('client', clients.map(c => [c, c]), 'Todos los clientes')}${sel('status', ticketStatusOptions().filter(x => !(S.settings.purgeClosed && x === 'Cerrado')).map(s => [s, s]), 'Todos los estados')}
+  const extraF = ['owner', 'tech', 'zd', 'agent', 'chan'].concat(itemLevel ? ['area', 'who'] : []), nExtra = extraF.filter(k => f[k]).length, showExtra = UI.moreFilters || nExtra > 0;
+  const bar = `<div class="fbar"><input type="text" class="f-q" data-ch="dfilter" data-k="q" placeholder="Buscar por número, asunto o cliente" value="${esc(f.q || '')}">${sel('client', clients.map(c => [c, c]), 'Todos los clientes')}${sel('status', ticketStatusOptions().filter(x => !(S.settings.purgeClosed && x === 'Cerrado')).map(s => [s, s]), 'Todos los estados')}${sel('slack', [['linked', 'Zendesk con Slack'], ['unlinked', 'Zendesk sin Slack'], ['only', 'Solo Slack']], 'Con y sin Slack')}
     <label class="row sm"><input type="checkbox" data-ch="dfilter" data-k="attention" ${f.attention ? 'checked' : ''}> Requieren atención</label>
     <button class="btn sm" data-act="moreFilters" aria-expanded="${showExtra}">${ic('sliders', 13)} ${showExtra ? 'Menos filtros' : 'Más filtros'}${nExtra ? ` (${nExtra})` : ''}</button>${filtersActive(f) ? `<button class="btn sm" data-act="dfClear">${ic('x', 12)} Limpiar</button>` : ''}</div>
-    ${showExtra ? `<div class="fbar f-extra">${sel('owner', [['cliente', 'Le toca al cliente'], ['inference', 'Le toca a Inference']], '¿A quién le toca?')}${sel('agent', agentsList(), 'Agente')}${sel('tech', allTechNames().map(x => [x, x]), 'Responsable técnico')}${sel('zd', [['new', 'Nuevo'], ['open', 'Abierto'], ['pending', 'Pendiente'], ['hold', 'En espera']], 'Estado en Zendesk')}${sel('slack', [['linked', 'Con Slack'], ['unlinked', 'Sin Slack']], 'Vinculado a Slack')}${sel('chan', [['open', 'Con canal abierto'], ['none', 'Sin canal']], 'Canal de Slack')}${itemLevel ? sel('area', allAreas().map(a => [a, a]), 'Área') + sel('who', allWho().map(a => [a, a]), 'Encargado') : ''}</div>` : ''}`;
+    ${showExtra ? `<div class="fbar f-extra">${sel('owner', [['cliente', 'Le toca al cliente'], ['inference', 'Le toca a Inference']], '¿A quién le toca?')}${sel('agent', agentsList(), 'Agente')}${sel('tech', allTechNames().map(x => [x, x]), 'Responsable técnico')}${sel('zd', [['new', 'Nuevo'], ['open', 'Abierto'], ['pending', 'Pendiente'], ['hold', 'En espera']], 'Estado en Zendesk')}${sel('chan', [['open', 'Con canal abierto'], ['none', 'Sin canal']], 'Canal de Slack')}${itemLevel ? sel('area', allAreas().map(a => [a, a]), 'Área') + sel('who', allWho().map(a => [a, a]), 'Encargado') : ''}</div>` : ''}`;
   const levelBar = `<div class="fbar f-level"><span class="muted sm">Ver:</span>${LEVELS.map(l => `<button class="chip ${v.level === l[0] ? 'on' : ''}" data-act="viewLevel" data-l="${l[0]}">${l[1]}</button>`).join('')}<span class="muted sm f-sep">Tipo:</span>${chips}<button class="btn sm" data-act="viewEdit">${ic('edit', 13)} Elegir columnas</button></div>`;
   let table, count;
   if (!itemLevel) {
@@ -4034,7 +4029,7 @@ function roGuard(kind, name, el) {
   const activeSlackOnlyTab = slackOnlyRecord ? (UI.tab[UI.route.id] || 'seg') : '';
   const slackOnlyGanttEditModule = canEditModule('gantt') ? 'gantt'
     : canEditModule('ticket') ? 'ticket' : 'ganttUser';
-  const editModule = slackOnlyRecord
+  const editModule = slackOnlyRecord && !canEditModule('ticket')
     ? (meetingEditActions.has(name) || activeSlackOnlyTab === 'meet' ? 'meetings'
       : (ganttEditActions.has(name) || activeSlackOnlyTab === 'gantt' ? slackOnlyGanttEditModule
       : (activeSlackOnlyTab === 'slack' || activeSlackOnlyTab === 'access' ? 'slack'
@@ -4226,7 +4221,7 @@ function MODULES_ACCESS_SUMMARY(p) {
 }
 
 /* ---------- datos compartidos entre usuarios (3-way merge sobre KV) ---------- */
-const SH_T = ['client','subject','type','zdStatus','ticketNo','createdAt','updatedAt','zdClosed','steps','reminders','plan','meetings','notes','internal','deliveryManual','dateAsked','rep','ai','triage','requirement','slackId','slackName','slackAuto','slackMatch','slackManualOff','slackOnly','slackOnlyActive','lastSlackTs','slackArchived','slackArchivedReal','slackUnreadable','formName','formId','converted','tech','sumManual','sig','audit','updatedBy','updatedAtAudit','ganttOrderMode','ganttOverrides','statusHistory','closedAt','kf'];
+const SH_T = ['client','subject','type','zdStatus','ticketNo','createdAt','updatedAt','zdClosed','steps','reminders','plan','meetings','notes','internal','deliveryManual','dateAsked','rep','ai','triage','requirement','slackId','slackName','slackAuto','slackMatch','slackManualOff','slackOnly','slackOnlyActive','lastSlackTs','slackArchived','slackArchivedReal','slackUnreadable','formName','formId','converted','tech','sumManual','sig','audit','updatedBy','updatedAtAudit','ganttOrderMode','ganttOverrides','statusHistory','closedAt','kf','ticketCode','slackTypeCode','lead','contact','labels','slackClosed'];
 const SH_TOP = ['folders', 'archive', 'templates', 'clientCfg', 'viewAll', 'statusManual', 'clientStatuses', 'planTemplate', 'clientUpdates', 'adminAudit', 'customTicketStatuses', 'slackNoTicket', 'slackSpaces', 'globalPlan', 'kpiCatalog', 'kpiMeasurements', 'kpiSnapshots', 'kpiItems'];
 const BASE_K = 'pm_base_v1';
 const SH = { conflicts: [], rev: 0, base: null, busy: false, pending: null, quiet: false, dirty: false, err: '', at: 0, by: '', timer: null };
@@ -4282,7 +4277,7 @@ function merge3(b, l, r, key) {
 function pristine() { const d = defaults(); return { T: {}, gone: {}, log: [], folders: d.folders, archive: [], templates: d.templates, clientCfg: {}, viewAll: null, statusManual: [], clientStatuses: [], planTemplate: d.planTemplate, clientUpdates: [], adminAudit: [], customTicketStatuses: [], slackNoTicket: [], slackSpaces: {}, globalPlan: [], kpiCatalog: d.kpiCatalog, kpiMeasurements: [], kpiSnapshots: [], kpiItems: [] }; }
 function extractShared() {
   const T = {};
-  for (const [id, t] of Object.entries(S.tickets)) { const o = {}; if (isAdmin() && !isSlackOnlyRecord(t)) t.kf = kfOf(t); SH_T.forEach(k => { if (t[k] !== undefined) o[k] = t[k]; }); T[id] = o; }
+  for (const [id, t] of Object.entries(S.tickets)) { const o = {}; if (isAdmin()) t.kf = kfOf(t); SH_T.forEach(k => { if (t[k] !== undefined) o[k] = t[k]; }); T[id] = o; }
   const d = { T, gone: S.gone || {}, log: S.log || [] };
   SH_TOP.forEach(k => d[k] = S[k]);
   return JSON.parse(JSON.stringify(d));
@@ -4306,6 +4301,7 @@ function applyShared(d) {
     SH_T.forEach(k => { if (f[k] !== undefined) t[k] = f[k]; });
   }
   for (const id of Object.keys(S.gone)) if (S.tickets[id]) { delete S.tickets[id]; UI.tabs = UI.tabs.filter(x => x !== id); if (UI.route.v === 'ticket' && UI.route.id === id) UI.route = { v: homeRoute(), id: 'all' }; }
+  slackSettle();
   Object.values(S.tickets).forEach(t => { t._sh = true; if (!Array.isArray(t.steps)) t.steps = []; if (!Array.isArray(t.reminders)) t.reminders = []; if (!Array.isArray(t.meetings)) t.meetings = []; if (!t.converted) t.converted = {}; });
 }
 const mkLog = (tid, by, txt) => ({ id: `${by}|${tid}|${hid(txt)}|${Math.floor(Date.now() / 600000)}`, at: Date.now(), by, tid, txt });
@@ -4428,8 +4424,8 @@ try { const b = JSON.parse(localStorage.getItem(BASE_K)); if (b && b.data) { SH.
 function kvSoon(module = moduleForRoute(), delay = 12000) { if (!canSyncShared() || !configured() || SH.quiet) return; clearTimeout(SH.timer); SH.timer = setTimeout(() => { if (SH.busy) { SH.dirty = true; return; } syncShared(false, module); }, Math.max(300, Number(delay) || 1500)); }
 
 /* ---------- responsables y faltantes ---------- */
-const agentName = t => { const a = C.users[t.assigneeId]; return a ? a.name : ''; };
-const contactName = t => { const u = C.users[t.requesterId]; return u ? u.name : ''; };
+const agentName = t => { if (isSlackOnlyRecord(t)) return t.lead || ''; const a = C.users[t.assigneeId]; return a ? a.name : ''; };
+const contactName = t => { if (isSlackOnlyRecord(t)) return t.contact || ''; const u = C.users[t.requesterId]; return u ? u.name : ''; };
 function teamNames(t) {
   const s = new Set();
   (C.comments[t.id] || []).filter(c => c.side === 'inference' && c.author).forEach(c => s.add(c.author));
@@ -4449,11 +4445,11 @@ function whoOf(t) {
 function gapsOf(t) {
   if (t.zdClosed) return [];
   const g = [], os = openSteps(t);
-  if (t.type !== 'dt' && !deliveryOf(t)) g.push('Sin fecha de cierre');
+  if (!['dt', 'sop', 'otro'].includes(kindOf(t)) && !deliveryOf(t)) g.push('Sin fecha de cierre');
   if (C.channels.length && !t.slackId) g.push('Sin canal de Slack');
   if (!os.length) g.push('Sin siguiente paso registrado');
   const nw = os.filter(s => !s.who).length; if (nw) g.push(`${nw} actividad(es) sin encargado`);
-  if (t.type !== 'dt' && zdHours(t) === null && !(t.rep && t.rep.hEst)) g.push('Sin horas estimadas');
+  if (!['dt', 'sop', 'otro'].includes(kindOf(t)) && zdHours(t) === null && !(t.rep && t.rep.hEst)) g.push('Sin horas estimadas');
   if (clientWaiting(t)) g.push('El cliente espera respuesta');
   const od = os.filter(s => s.due && parseDue(s.due) < new Date()).length; if (od) g.push(`${od} pendiente(s) vencido(s)`);
   return g;
@@ -4495,7 +4491,7 @@ async function aiBatch(list) {
     if (!S.tickets[t.id]) continue;
     if (AUTO.batch.stop) break;
     try { UI.busy['ai' + t.id] = true; await analyzeCore(t, {}); AUTO.hist.push(Date.now()); }
-    catch (e) { toast(`#${t.id}: ${e.message}`, 'err'); if (e.status === 429) break; }
+    catch (e) { toast(`${esc(tRef(t))}: ${e.message}`, 'err'); if (e.status === 429) break; }
     finally { UI.busy['ai' + t.id] = false; }
     AUTO.batch.n++; save(); softRender(); await sleep(2500);
   }
@@ -4515,12 +4511,12 @@ function gapDigest() {
   if (S.notified[key]) return;
   const list = Object.values(S.tickets).filter(t => !t.zdClosed && gapsOf(t).length);
   if (!list.length) return;
-  alertOnce(key, '', 'faltan', `${list.length} ticket(s) con datos por completar (fecha de cierre, encargado, siguiente paso…): ${list.slice(0, 5).map(t => '#' + t.id).join(', ')}${list.length > 5 ? '…' : ''}. Mira la columna «Faltan» en el dashboard.`);
+  alertOnce(key, '', 'faltan', `${list.length} ticket(s) con datos por completar (fecha de cierre, encargado, siguiente paso…): ${list.slice(0, 5).map(t => tRef(t)).join(', ')}${list.length > 5 ? '…' : ''}. Mira la columna «Faltan» en el dashboard.`);
 }
 async function briefAI(list) {
   UI.busy.brief = true; render();
   try {
-    const line = t => { const ns = nextStep(t), w = whoOf(t), dv = deliveryOf(t), a = t.ai && t.ai.data; return `#${t.id} | ${t.type.toUpperCase()} | ${t.client || '-'} | ${statusOf(t)} | ${trunc(sumOf(t).text || t.subject, 150)} | siguiente: ${ns ? ns.text + ' (' + OWN[ns.owner] + (ns.due ? ', ' + fmtDue(ns.due) : '') + ')' : 'sin definir'} | encargados: ${w.names.join(', ') || '—'} | entrega: ${dv ? fmtDue(dv.date) : 'sin fecha'} | faltan: ${allGaps(t).join('; ') || '—'}`; };
+    const line = t => { const ns = nextStep(t), w = whoOf(t), dv = deliveryOf(t), a = t.ai && t.ai.data; return `${esc(tRef(t))} | ${kindOf(t).toUpperCase()} | ${t.client || '-'} | ${statusOf(t)} | ${trunc(sumOf(t).text || t.subject, 150)} | siguiente: ${ns ? ns.text + ' (' + OWN[ns.owner] + (ns.due ? ', ' + fmtDue(ns.due) : '') + ')' : 'sin definir'} | encargados: ${w.names.join(', ') || '—'} | entrega: ${dv ? fmtDue(dv.date) : 'sin fecha'} | faltan: ${allGaps(t).join('; ') || '—'}`; };
     const txt = await ai('Eres el asistente de un Project Manager de Inference Labs9. Con las líneas de sus tickets redacta en español, breve y accionable: 1) «Prioridades de hoy» (máx 5, en orden, con #ticket y por qué), 2) «Riesgos», 3) «Qué hay que pedir o completar» (datos faltantes, a quién). No inventes datos.', `Hoy es ${todayStr()}.\n` + list.slice(0, 40).map(line).join('\n'), { json: false });
     UI.brief = { text: txt.trim(), at: Date.now() };
   } catch (e) { toast('IA: ' + e.message, 'err'); }
@@ -4583,7 +4579,7 @@ function setTech(t, name, src, o = {}) {
   const prev = (cur && cur.name && norm(cur.name) !== norm(name) ? [cur.name, ...(cur.prev || [])] : (cur && cur.prev) || []).filter((x, i, a) => a.indexOf(x) === i).slice(0, 4);
   if (!name) { t.tech = { name: '', src: '', by: meName(), at: now, ts: now, ev: '', conf: '', basis: '0', prev }; return; }
   t.tech = { name, src, by: src === 'manual' ? meName() : src === 'ia' ? 'IA' : 'Slack', at: now, ts: now, ev: o.ev || '', conf: o.conf || '', basis: o.basis || t.lastSlackTs || '0', prev };
-  if (cur && cur.name && norm(cur.name) !== norm(name) && src !== 'manual') alertOnce(`tech:${t.id}:${hid(norm(name))}`, t.id, 'avance', `#${t.id} · Responsable técnico: ${name} (antes ${cur.name})${src === 'slack' ? ' · según Slack, sin verificar' : ''}`);
+  if (cur && cur.name && norm(cur.name) !== norm(name) && src !== 'manual') alertOnce(`tech:${t.id}:${hid(norm(name))}`, t.id, 'avance', `${esc(tRef(t))} · Responsable técnico: ${name} (antes ${cur.name})${src === 'slack' ? ' · según Slack, sin verificar' : ''}`);
 }
 /* Lectura barata (sin IA) de los mensajes ya cargados. Nunca pisa lo fijado a mano; la IA solo se pisa con mensajes más nuevos que su lectura. */
 function autoTech(t, force) {
@@ -4630,7 +4626,7 @@ function techModal(tid) {
   const t = S.tickets[tid]; if (!t) return;
   const x = techOf(t), cands = techCandidates(t).slice(0, 8), res = (UI.techRes || {})[tid], busy = UI.busy['tech' + tid];
   const srcTxt = { manual: `fijado por ${prettyUser(x.by)}`, ia: 'leído por IA, sin confirmar', slack: 'detectado por regla en Slack, sin verificar' }[x.src] || '';
-  openModal(`<div class="row sp"><h2>Responsable técnico · #${esc(tid)}</h2><button class="btn" data-act="closeModal">Cerrar</button></div>
+  openModal(`<div class="row sp"><h2>Responsable técnico · ${esc(tRef(t))}</h2><button class="btn" data-act="closeModal">Cerrar</button></div>
     <p class="muted sm">${esc(trunc(t.subject, 90))}${t.slackName ? ' · #' + esc(t.slackName) : ' · sin canal de Slack vinculado'} · Solo Tecnología o administrador puede confirmar la asignación.</p>
     <div class="aibox"><h4>Ahora</h4>${x.name ? `<b>${esc(x.name)}</b> <span class="muted sm">· ${esc(srcTxt)} · ${ago(x.at)}</span>${x.ev ? `<div class="muted sm" style="margin-top:4px">${esc(x.ev)}</div>` : ''}${x.prev && x.prev.length ? `<div class="muted sm">Antes: ${x.prev.map(esc).join(', ')}</div>` : ''}` : '<span class="muted">Sin responsable técnico.</span>'}</div>
     <label class="lb">Escribirlo a mano (queda firmado con tu nombre)</label>
@@ -4654,7 +4650,7 @@ const AI_ACTS = [
 ];
 function currentScope() {
   const v = UI.route.v;
-  if (v === 'ticket' && S.tickets[UI.route.id]) return { label: `Ticket #${UI.route.id}`, list: [S.tickets[UI.route.id]] };
+  if (v === 'ticket' && S.tickets[UI.route.id]) return { label: `Ticket ${tRef(S.tickets[UI.route.id])}`, list: [S.tickets[UI.route.id]] };
   if (v === 'status') return { label: 'Status del cliente', list: statusList().list };
   if (v === 'owed') return { label: 'Por resolver (todos los abiertos)', list: Object.values(S.tickets).filter(t => !t.zdClosed) };
   if (v === 'daily') return { label: 'Resumen del día', list: dailyRows().map(r => r.t) };
@@ -4689,8 +4685,8 @@ async function aiRun() {
     try { await fn(); } catch (e) { toast(`${label}: ${e.message}`, 'err'); if (e.status === 429) AUTO.batch.stop = true; }
     AUTO.batch.n++; save(); softRender(); await sleep(1500);
   };
-  if (M.acts.analyze) for (const t of P.analyze) { if (!S.tickets[t.id]) continue; UI.busy['ai' + t.id] = true; await step(async () => { await analyzeCore(t, {}); AUTO.hist.push(Date.now()); }, '#' + t.id); UI.busy['ai' + t.id] = false; }
-  if (M.acts.tech) for (const t of P.tech) { if (!S.tickets[t.id]) continue; UI.busy['tech' + t.id] = true; await step(async () => { (UI.techRes = UI.techRes || {})[t.id] = await techAI(t, { apply: false }); }, 'Resp. técnico #' + t.id); UI.busy['tech' + t.id] = false; }
+  if (M.acts.analyze) for (const t of P.analyze) { if (!S.tickets[t.id]) continue; UI.busy['ai' + t.id] = true; await step(async () => { await analyzeCore(t, {}); AUTO.hist.push(Date.now()); }, tRef(t)); UI.busy['ai' + t.id] = false; }
+  if (M.acts.tech) for (const t of P.tech) { if (!S.tickets[t.id]) continue; UI.busy['tech' + t.id] = true; await step(async () => { (UI.techRes = UI.techRes || {})[t.id] = await techAI(t, { apply: false }); }, 'Resp. técnico ' + tRef(t)); UI.busy['tech' + t.id] = false; }
   if (M.acts.brief) await step(() => briefAI(P.all), 'Prioridades');
   if (M.acts.owed) await step(() => owedAdvice(), 'Por resolver');
   if (M.acts.daily) await step(() => ACT.dailyAI(), 'Resumen del día');
@@ -4729,17 +4725,17 @@ function owedRows() {
     if (t.zdClosed) continue;
     const ag = agentName(t) || 'Sin asignar', os = openSteps(t), ct = contactName(t) || 'Cliente';
     const add = (kind, what, who, dep, due, sid) => rows.push({ key: t.id + '|' + kind + '|' + hid(norm(what)), t, kind, what, who: who || ag, dep: dep || 'inference', due: due || '', sid });
-    if (t.type !== 'dt' && !deliveryOf(t)) add('dato', 'Falta la fecha de cierre', S.settings.dateOwner || ag);
+    if (!['dt', 'sop', 'otro'].includes(kindOf(t)) && !deliveryOf(t)) add('dato', 'Falta la fecha de cierre', S.settings.dateOwner || ag);
     if (C.channels.length && !t.slackId) add('dato', 'Falta vincular el canal de Slack', ag);
     if (!os.length) add('dato', 'No hay siguiente paso registrado', ag);
     const nw = os.filter(s => !s.who).length; if (nw) add('dato', `${nw} actividad(es) sin encargado`, ag);
-    if (t.type !== 'dt' && zdHours(t) === null && !(t.rep && t.rep.hEst)) add('dato', 'Faltan las horas estimadas', ag);
+    if (!['dt', 'sop', 'otro'].includes(kindOf(t)) && zdHours(t) === null && !(t.rep && t.rep.hEst)) add('dato', 'Faltan las horas estimadas', ag);
     if (clientWaiting(t)) add('resp', 'El cliente espera respuesta de Inference', ag);
     const seen = new Set(rows.filter(r => r.t === t).map(r => norm(r.what)));
     aiGapsFull(t).forEach(g => { if (seen.has(norm(g.texto))) return; seen.add(norm(g.texto)); const cli = /cliente/i.test(g.responsable || '') || (g.responsable && g.responsable === ct); add('ia', g.texto, cli ? (g.responsable && !/^cliente$/i.test(g.responsable) ? g.responsable : ct) : g.responsable, cli ? 'cliente' : 'inference'); });
     os.forEach(s => { const late = s.due && parseDue(s.due) < now, cli = s.owner === 'cliente'; add(late ? 'venc' : 'paso', s.text, s.who || (cli ? ct : ag), s.owner, s.due, s.id); });
   }
-  return rows.sort((a, b) => OWED_ORD[a.kind] - OWED_ORD[b.kind] || (a.t.client || '').localeCompare(b.t.client || '') || a.t.id - b.t.id);
+  return rows.sort((a, b) => OWED_ORD[a.kind] - OWED_ORD[b.kind] || (a.t.client || '').localeCompare(b.t.client || '') || String(a.t.id).localeCompare(String(b.t.id), 'es', { numeric: true }));
 }
 const owedFiltered = rows => rows.filter(r => (!UI.owed.org || (r.t.client || '—') === UI.owed.org) && (!UI.owed.who || r.who === UI.owed.who) && (!UI.owed.kind || r.kind === UI.owed.kind));
 const owedAdv = r => (C.owedAI || {})[r.key];
@@ -4753,11 +4749,11 @@ function owedView() {
   const body = rows.length ? `<table class="tb"><thead><tr><th></th><th>Ticket</th><th>Organización</th><th>Responsable de subsanar</th><th>Qué se debe</th><th>Vence</th>${isAdmin() ? '<th>Ayuda de la IA</th>' : ''}</tr></thead><tbody>${rows.map(r => {
     const a = owedAdv(r), t = r.t;
     return `<tr><td>${r.sid ? `<input type="checkbox" data-ch="stepDone" data-id="${t.id}" data-sid="${r.sid}" title="Marcar como hecho">` : ''}</td>
-      <td class="click" data-act="openTicket" data-id="${t.id}">${tagT(t.type)} <b>#${t.id}</b><div class="sm">${esc(trunc(t.subject, 60))}</div></td>
+      <td class="click" data-act="openTicket" data-id="${t.id}">${tagOf(t)} <b>${esc(tRef(t))}</b><div class="sm">${esc(trunc(t.subject, 60))}</div></td>
       <td>${esc(t.client || '—')}</td>
       <td><b>${esc(r.who)}</b><div>${ownP(r.dep)}</div></td>
       <td><span class="gap ${r.kind === 'venc' || r.kind === 'resp' ? 'hot' : ''}">${OWED_K[r.kind]}</span> ${esc(r.what)}</td>
-      <td class="nw">${r.due ? `<span class="${r.kind === 'venc' ? 'late' : ''}">${esc(fmtDue(r.due))}</span>` : '<span class="muted">—</span>'}</td>
+      <td class="nw">${(h => r.sid ? editBtn(t.id, r.sid, h, 'Cambiar la fecha') : /fecha de cierre/.test(r.what) ? editBtn(t.id, 'close', 'Poner fecha') : /siguiente paso/.test(r.what) ? editBtn(t.id, 'new', 'Agregar') : h)(r.due ? `<span class="${r.kind === 'venc' ? 'late' : ''}">${esc(fmtDue(r.due))}</span>` : `<span class="muted">${r.sid ? 'sin fecha' : '—'}</span>`)}</td>
       ${isAdmin() ? `<td class="sm">${a ? `${esc(a.accion)}${a.resp && a.resp !== r.who ? `<div class="muted">Sugiere: ${esc(a.resp)}</div>` : ''}` : '<span class="muted">—</span>'}</td>` : ''}</tr>`;
   }).join('')}</tbody></table>` : `<div class="empty">${all.length ? 'Nada con estos filtros.' : 'Nada pendiente por subsanar. 🎉'}</div>`;
   return `<div class="page"><h1>Por resolver</h1><p class="lead">Lo que se debe en cada ticket, quién tiene que resolverlo y qué falta. Se alimenta de Zendesk, las actividades abiertas y los acuerdos registrados.</p>
@@ -4767,7 +4763,7 @@ function owedView() {
       <button class="btn" data-act="owedCopy">${ic('copy', 14)} Copiar lista</button><button class="btn" data-act="owedCopyBy">${ic('copy', 14)} Copiar por responsable</button></div>
     ${body}</div>`;
 }
-const owedLine = r => `#${r.t.id} · ${r.t.client || '-'} · ${r.t.subject} — ${OWED_K[r.kind]}: ${r.what}${r.due ? ' (vence ' + fmtDue(r.due) + ')' : ''}`;
+const owedLine = r => `${esc(tRef(r.t))} · ${r.t.client || '-'} · ${r.t.subject} — ${OWED_K[r.kind]}: ${r.what}${r.due ? ' (vence ' + fmtDue(r.due) + ')' : ''}`;
 function owedText(by) {
   const rows = owedFiltered(owedRows());
   if (!by) return rows.map(r => `${r.who} | ${owedLine(r)}`).join('\n');
@@ -4778,7 +4774,7 @@ async function owedAdvice() {
   const rows = owedFiltered(owedRows()).slice(0, 40); if (!rows.length) return;
   UI.busy.owed = true; render();
   try {
-    const line = (r, i) => `${i + 1} | #${r.t.id} ${r.t.type.toUpperCase()} | ${r.t.client || '-'} | estado: ${statusOf(r.t)} | contexto: ${trunc(sumOf(r.t).text || r.t.subject, 140)} | tipo: ${OWED_K[r.kind]} | responsable actual: ${r.who} (${OWN[r.dep] || r.dep}) | ${r.what}${r.due ? ' | vence ' + r.due : ''}`;
+    const line = (r, i) => `${i + 1} | ${esc(tRef(r.t))} ${kindOf(r.t).toUpperCase()} | ${r.t.client || '-'} | estado: ${statusOf(r.t)} | contexto: ${trunc(sumOf(r.t).text || r.t.subject, 140)} | tipo: ${OWED_K[r.kind]} | responsable actual: ${r.who} (${OWN[r.dep] || r.dep}) | ${r.what}${r.due ? ' | vence ' + r.due : ''}`;
     const team = [...new Set(Object.values(S.tickets).flatMap(teamNames))].slice(0, 20).join(', ');
     const txt = await ai('Eres el asistente de un Project Manager de Inference Labs9 (implementaciones y evolutivos sobre Zendesk, Slack y Five9). Para cada punto adeudado indica en UNA frase, en español y accionable, qué hacer exactamente para subsanarlo (a quién pedir qué, qué registrar, qué responder). Si el responsable actual no es el adecuado propón otro del EQUIPO o «Cliente». No inventes datos. Devuelve solo JSON: {"items":[{"n":1,"accion":"...","responsable":"nombre o vacío si el actual es correcto"}]}', `Hoy es ${todayStr()}.\nEQUIPO: ${team || '(desconocido)'}\n\n` + rows.map(line).join('\n'), { json: true });
     const d = parseJSON(txt); C.owedAI = C.owedAI || {};
@@ -4860,7 +4856,7 @@ const ACT = {
   logout: () => { if (confirm('¿Cerrar sesión? Tus datos quedan en el servidor y se borran de este navegador.')) logoutClean(); },
   nav: d => go(d.v, d.id),
   bell: () => { UI.bell = !UI.bell; render(); },
-  alertGo: d => { const a = S.notifications.find(x => x.id === d.aid); if (a) a.read = true; save(); UI.bell = false; d.id && S.tickets[d.id] ? go('ticket', d.id) : go(a && a.kind === 'cal' ? 'cal' : 'daily'); },
+  alertGo: d => { const a = S.notifications.find(x => x.id === d.aid); if (a) a.read = true; save(); UI.bell = false; if (a && a.kind === 'canal') return go('slackSearch'); d.id && S.tickets[d.id] ? go('ticket', d.id) : go(a && a.kind === 'cal' ? 'cal' : 'daily'); },
   alertsRead: () => { S.notifications.forEach(a => a.read = true); save(); render(); },
   openTicket: async d => {
     $('#modal').innerHTML = '';
@@ -4886,7 +4882,7 @@ const ACT = {
   calClear: () => { UI.cal.who = ''; UI.cal.area = ''; render(); },
   closeTab: d => { UI.tabs = UI.tabs.filter(x => x !== d.id); if (UI.route.v === 'ticket' && UI.route.id === d.id) UI.route = { v: canViewModule('dash') ? 'dash' : routeForModule((PM_MODULES.find(x => canViewModule(x.id)) || { id: 'dash' }).id), id: 'all' }; render(); },
   refresh: () => { UI.forceMeta = true; syncAll(true, true); },
-  refreshOne: async d => { const t = T_(d.id); try { await refreshTicket(d.id, true); if (t.slackId) await refreshSlack(t); } catch (e) { toast(e.message, 'err'); } save(); render(); },
+  refreshOne: async d => { const t = T_(d.id); if (isSlackOnlyRecord(t)) return ACT.slackOnlyRefresh(d); try { await refreshTicket(d.id, true); if (t.slackId) await refreshSlack(t); } catch (e) { toast(e.message, 'err'); } save(); render(); },
   /* dashboards */
   newFolder: () => { const n = prompt('Nombre de la carpeta (ej: Autónoma, Proyectos 2026)'); if (n && n.trim()) { S.folders.push({ id: uid(), name: n.trim(), open: true, dashboards: [] }); save(); render(); } },
   renFolder: d => { const f = S.folders.find(x => x.id === d.id), n = prompt('Nuevo nombre', f.name); if (n && n.trim()) { f.name = n.trim(); save(); render(); } },
@@ -4909,9 +4905,9 @@ const ACT = {
   confirmArchive: d => confirmArchive(d.id),
   archiveOnly: d => {
     const t = T_(d.id); if (!t) return;
-    if (!confirm(`¿Archivar #${d.id} sin generar resumen? Se borrarán del navegador sus pendientes, reuniones, notas y mensajes.`)) return;
-    archiveTicket(d.id, { text: `# #${t.id} — ${t.subject}\nCliente: ${t.client || '-'} · Tipo: ${TYPES[t.type]} · Archivado: ${isoDay(new Date())}\n\nArchivado sin resumen.` });
-    render(); toast(`#${d.id} archivado`);
+    if (!confirm(`¿Archivar ${tRef(t)} sin generar resumen? ${isSlackOnlyRecord(t) ? 'Podrás reabrirlo desde «Archivo de cierres».' : 'Se borrarán del navegador sus pendientes, reuniones, notas y mensajes.'}`)) return;
+    archiveTicket(d.id, { text: `# ${esc(tRef(t))} — ${t.subject}\nCliente: ${t.client || '-'} · Tipo: ${kindName(t)} · Archivado: ${isoDay(new Date())}\n\nArchivado sin resumen.` });
+    render(); toast(`${tRef(t)} archivado`);
   },
   closeModal: () => closeModal(),
   addStep: d => {
@@ -4952,7 +4948,7 @@ const ACT = {
   tplRegen: d => { UI.tpl[d.id].text = null; UI.tpl[d.id].edited = false; render(); },
   tplMail: d => {
     const t = T_(d.id), text = ($('#tplText') || {}).value || '';
-    const subj = isSlackOnlyRecord(t) ? `Requerimiento Slack – ${tplVars(t).asunto}` : `Ticket #${t.id} – ${tplVars(t).asunto}`;
+    const subj = isSlackOnlyRecord(t) ? `Requerimiento Slack – ${tplVars(t).asunto}` : `Ticket ${esc(tRef(t))} – ${tplVars(t).asunto}`;
     if (text.length > 1800) { copy(text); toast('El texto es largo: se copió al portapapeles, pégalo en tu correo'); return; }
     location.href = `mailto:?subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(text)}`;
   },
@@ -4979,7 +4975,7 @@ const ACT = {
   dailyCopy: () => copy(dailyRows().map(dailyLine).join('\n')),
   dailyCopyHTML: async () => {
     const rows = dailyRows(), th = ['Ticket', 'Tipo', 'Cliente', 'Estado', 'Siguiente paso', 'Resp.', 'Vence'];
-    const html = `<table border="1" cellpadding="4" style="border-collapse:collapse;font-family:Arial;font-size:12px"><tr>${th.map(x => `<th>${x}</th>`).join('')}</tr>${rows.map(r => `<tr><td>#${r.t.id}</td><td>${r.t.type.toUpperCase()}</td><td>${esc(r.t.client)}</td><td>${esc(r.st)}</td><td>${esc(r.ns ? r.ns.text : 'sin definir')}</td><td>${r.ns ? OWN[r.ns.owner] : ''}</td><td>${r.ns ? fmtDue(r.ns.due) : ''}</td></tr>`).join('')}</table>`;
+    const html = `<table border="1" cellpadding="4" style="border-collapse:collapse;font-family:Arial;font-size:12px"><tr>${th.map(x => `<th>${x}</th>`).join('')}</tr>${rows.map(r => `<tr><td>${esc(tRef(r.t))}</td><td>${kindOf(r.t).toUpperCase()}</td><td>${esc(r.t.client)}</td><td>${esc(r.st)}</td><td>${esc(r.ns ? r.ns.text : 'sin definir')}</td><td>${r.ns ? OWN[r.ns.owner] : ''}</td><td>${r.ns ? fmtDue(r.ns.due) : ''}</td></tr>`).join('')}</table>`;
     try { await navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob([html], { type: 'text/html' }), 'text/plain': new Blob([rows.map(dailyLine).join('\n')], { type: 'text/plain' }) })]); toast('Tabla copiada'); }
     catch { copy(rows.map(dailyLine).join('\n')); }
   },
@@ -5331,7 +5327,7 @@ Object.assign(ACT, {
       });
     }
     if (!removed) return toast('La entrada ya no existe o fue actualizada.', 'err');
-    auditAdmin('Eliminó una entrada del historial del ticket', `#${t.id} · ${detail}`);
+    auditAdmin('Eliminó una entrada del historial del ticket', `${esc(tRef(t))} · ${detail}`);
     save(500, 'ticket');
     render();
     toast('Entrada retirada. La eliminación quedó registrada en auditoría administrativa.');
@@ -5398,39 +5394,17 @@ const CH = {
   stChk: el => { UI.st.closed = el.checked; render(); },
   planDone: el => { const t=T_(el.dataset.id),src=el.dataset.src||'plan',id=String(el.dataset.gid||el.dataset.pid||'');if(!t)return;let p;if(src==='plan')p=(t.plan||[]).find(x=>String(x.id)===id);else if(src==='paso')p=(t.steps||[]).find(x=>String(x.id)===id);else{t.ganttOverrides=t.ganttOverrides||{};p=t.ganttOverrides[id]||(t.ganttOverrides[id]={});}if(!p)return;p.done=el.checked;p.status=el.checked?'Completado':'En curso';if(src==='paso')p.done=el.checked;p.doneAt=el.checked?Date.now():0;p.doneBy=el.checked?meName():'';p.updatedBy=meName();p.updatedAt=Date.now();auditTicket(t,el.checked?'Completó actividad del Gantt':'Reabrió actividad del Gantt',p.text||id);save();render(); },
   planField: el => {
-    const t=T_(el.dataset.id); if(!t) return;
-    const src=el.dataset.src||'plan', id=String(el.dataset.gid||el.dataset.pid||''), k=el.dataset.k, v=String(el.value||'').trim();
-    if(['who','title'].includes(k)&&!v) return toast(k==='who'?'Toda actividad debe tener un responsable.':'La actividad debe tener un nombre.','err');
-    let p, baseItem;
-    if(src==='plan') p=(t.plan||[]).find(x=>String(x.id)===id);
-    else if(src==='paso') p=(t.steps||[]).find(x=>String(x.id)===id);
-    else {
-      baseItem=ticketItems(t,true).find(x=>String(x.id)===id);
-      t.ganttOverrides=t.ganttOverrides||{};
-      p=t.ganttOverrides[id]||(t.ganttOverrides[id]={title:baseItem?.title||'',kind:baseItem?.kind||'tarea',start:baseItem?.start||'',end:baseItem?.end||'',area:baseItem?.area||'',who:baseItem?.who||'Por asignar',done:!!baseItem?.done,status:baseItem?.status||'Por iniciar',order:baseItem?.order||0});
-    }
-    if(!p) return;
-    const startNow=src==='paso'?String(p.start||'').slice(0,10):String(p.start||''), endNow=src==='paso'?String(p.due||'').slice(0,10):String(p.end||'');
-    if(k==='end'&&startNow&&v&&v<startNow) return toast('La fecha de fin no puede ser anterior al inicio.','err');
-    if(k==='start'&&endNow&&v&&v>endNow) { if(src==='paso') p.due=v+'T00:00:00Z'; else p.end=v; }
-    if(src==='paso') {
-      if(k==='kind') { t.ganttOverrides=t.ganttOverrides||{}; t.ganttOverrides[id]={...(t.ganttOverrides[id]||{}),kind:v}; }
-      else if(k==='status') { p.done=v==='Completado'; t.ganttOverrides=t.ganttOverrides||{}; t.ganttOverrides[id]={...(t.ganttOverrides[id]||{}),status:v}; }
-      else if(k==='end') p.due=v ? v+'T00:00:00Z' : '';
-      else { const map={title:'text'}; p[map[k]||k]=v; }
-    } else if(src==='manual'&&['start','end'].includes(k)) { p[k]=v; t.deliveryManual=v; }
-    else p[k]=v;
-    if(k==='status') { p.done=v==='Completado'; p.doneAt=p.done?(p.doneAt||Date.now()):0; p.doneBy=p.done?meName():''; p.status=v; }
-    p.updatedBy=meName(); p.updatedAt=Date.now();
-    auditTicket(t,'Editó actividad del Gantt',`${id} · ${k}: ${v||'sin fecha'}`);
-    save(1200); softRender();
+    const t = T_(el.dataset.id); if (!t) return; const k = el.dataset.k, v = String(el.value || '').trim();
+    const err = k === 'who' && !v ? 'Toda actividad debe tener un responsable.' : itemSet(t.id, String(el.dataset.gid || el.dataset.pid || ''), { [k]: v });
+    if (err) { toast(err, 'err'); return render(); } save(1200); softRender();
   },
   ganttMode: el => { const t=T_(el.dataset.id);if(!t)return;t.ganttOrderMode=el.value==='manual'?'manual':'date';if(t.ganttOrderMode==='manual')(t.plan||[]).forEach((p,i)=>p.order=Number(p.order||i+1));auditTicket(t,'Cambió orden del Gantt',t.ganttOrderMode==='manual'?'Orden manual':'Orden por fecha de inicio');save();render(); },
   planTemplateField: el => { if(!isAdmin()||!S.planTemplate)return;const x=S.planTemplate.items.find(p=>String(p.id)===String(el.dataset.id));if(!x)return;const v=String(el.value||'').trim(),k=el.dataset.k;if(['text','who'].includes(k)&&!v)return toast(k==='who'?'La plantilla requiere responsable en todas las actividades.':'La actividad requiere nombre.','err');if(k==='end'&&x.start&&v&&v<x.start)return toast('La fecha de fin no puede ser anterior al inicio.','err');x[k]=v;if(k==='start'&&x.end&&v&&x.end<v)x.end=v;save(1200); },
   slackPrivacy: el => { UI.slackView.privacy = el.value || 'all'; render(); },
   slackSearch: el => { UI.slackView.q=String(el.value||''); },
   clientStatusSel: el => { UI.clientStatusClient=el.value;render(); },
-  stepField: el => { const t=T_(el.dataset.id),s=(t.steps||[]).find(x=>x.id===el.dataset.sid); if(s&&!(el.dataset.k==='text'&&!el.value.trim())){s[el.dataset.k]=el.value.trim();s.updatedBy=meName();s.updatedAt=Date.now();auditTicket(t,'Editó actividad de seguimiento',`${s.text} · ${el.dataset.k}`);}save();softRender(); },
+  stepField: el => { const t = T_(el.dataset.id), k = el.dataset.k, v = el.value.trim(), s = (t.steps || []).find(x => x.id === el.dataset.sid); if (!s || (k === 'text' && !v)) return; const err = itemSet(t.id, s.id, k === 'text' ? { title: v } : k === 'time' ? { end: dueSplit(s.due).date, time: v } : { [k]: v }); if (err) { toast(err, 'err'); return render(); } save(); softRender(); },
+  remField: el => { const t = T_(el.dataset.id), r = (t.reminders || []).find(x => x.id === el.dataset.rid); if (!r) return; const o = dueSplit(r.due), d = el.dataset.k === 'date' ? el.value : o.date; if (!d) { toast('El recordatorio necesita una fecha.', 'err'); return render(); } r.due = dueJoin(d, el.dataset.k === 'time' ? el.value : o.time); r.updatedBy = meName(); r.updatedAt = Date.now(); auditTicket(t, 'Cambió fecha de recordatorio', r.text); save(); softRender(); },
   viewLevel: el => { curView().level = el.value; save(); viewEditor(); render(); },
   viewCol: el => { const v = curView(), cur = colsOf(v).slice(); v.cols[v.level] = el.checked ? [...cur, el.dataset.k] : cur.filter(x => x !== el.dataset.k); save(); render(); },
   viewKpi: el => { const v = curView(); v.kpis = el.checked ? [...v.kpis, el.dataset.k] : v.kpis.filter(x => x !== el.dataset.k); save(); render(); },
@@ -5699,8 +5673,8 @@ Object.assign(ACT, {
     openModal(requirementComposerHTML(t));
     if (ok) toast('Documento completo generado. Revísalo y guarda el resultado en el ticket.');
   },
-  triageCopy: d => { const t=T_(d.id), x=t?.triage?.data; if(!x) return; const msg=x.message_to_team||x.slack_message||`Buenas tardes, recibí el requerimiento de ${t.client||'este cliente'} (#${t.id}). ${x.executive_summary||t.subject}\n\nRuta sugerida: ${ROUTE_LABEL[x.route?.decision]||x.route?.decision||'Por definir'}. Pendientes por confirmar: ${(x.quality?.missing||[]).join('; ')||'revisar con el equipo'}.`; copy(msg); },
-  triageApply: d => { const t=T_(d.id), x=t?.triage?.data; if(!x) return; if(!confirm(`¿Confirmas clasificar el ticket #${t.id} como «${TRIAGE_LABEL[x.classification]||x.classification}»?`)) return; const map={proyecto_nuevo:'pry',evolutivo:'evo',deuda_tecnica:'dt'}; if(map[x.classification]) t.type=map[x.classification]; t.triage.appliedAt=Date.now(); t.triage.appliedBy=meName(); auditTicket(t,'Confirmó clasificación de requerimiento',TRIAGE_LABEL[x.classification]||x.classification); save(); render(); toast('Clasificación confirmada y registrada.'); },
+  triageCopy: d => { const t=T_(d.id), x=t?.triage?.data; if(!x) return; const msg=x.message_to_team||x.slack_message||`Buenas tardes, recibí el requerimiento de ${t.client||'este cliente'} (${esc(tRef(t))}). ${x.executive_summary||t.subject}\n\nRuta sugerida: ${ROUTE_LABEL[x.route?.decision]||x.route?.decision||'Por definir'}. Pendientes por confirmar: ${(x.quality?.missing||[]).join('; ')||'revisar con el equipo'}.`; copy(msg); },
+  triageApply: d => { const t=T_(d.id), x=t?.triage?.data; if(!x) return; if(!confirm(`¿Confirmas clasificar el ticket ${esc(tRef(t))} como «${TRIAGE_LABEL[x.classification]||x.classification}»?`)) return; const map={proyecto_nuevo:'pry',evolutivo:'evo',deuda_tecnica:'dt'}; if(map[x.classification]) t.type=map[x.classification]; t.triage.appliedAt=Date.now(); t.triage.appliedBy=meName(); auditTicket(t,'Confirmó clasificación de requerimiento',TRIAGE_LABEL[x.classification]||x.classification); save(); render(); toast('Clasificación confirmada y registrada.'); },
   triageRoute: d => triageRouteModal(d.id),
   triageRouteSave: d => { const t=T_(d.id),x=t?.triage?.data;if(!t||!x)return;const routeCode=String(($('#triage_pm_route')||{}).value||''),owner=String(($('#triage_pm_owner')||{}).value||'').trim(),reason=String(($('#triage_pm_reason')||{}).value||'').trim();if(!routeCode||!owner||!reason)return toast('Completa ruta, responsable y justificación.','err');if(routeCode==='evaluacion_tecnica'&&!x.route?.ready_for_technology)return toast('La evaluación IA indica que aún no se cumplen las condiciones preliminares para derivar a Tecnología.','err');const route=ROUTE_LABEL[routeCode]||routeCode;t.triage.decision={routeCode,route,owner,reason,readyForTechnology:!!x.route?.ready_for_technology,at:Date.now(),by:meName()};t.requirement=t.requirement||defaultRequirement(t);t.requirement.workflowStage='decision';t.requirement.pmDecision=route;t.requirement.routeDecision=route;t.requirement.routeReason=reason;t.requirement.nextOwner=owner;t.requirement.decisionDate=isoDay(new Date());auditTicket(t,'Registró decisión de ruta PM',`${route} · responsable: ${owner} · ${reason}`);save();closeModal();render();toast('Decisión del Project Manager registrada.'); },
   reqStage: d => { const t=T_(d.id); if(!t||!isAdmin()) return; t.requirement=t.requirement||defaultRequirement(t); const now=Date.now(); if(d.stage==='received'){t.requirement.receivedAt=now;t.requirement.receivedBy=meName();t.requirement.workflowStage='received';auditTicket(t,'Registró recepción del formato de requerimiento','Formato recibido para revisión');} else if(d.stage==='understood'){if(!t.requirement.receivedAt)return toast('Primero registra la recepción del formato.','err');const r=t.requirement;if(!String(r.currentSituation||'').trim()||!String(r.problemNeed||'').trim()||!String(r.objective||'').trim())return toast('Antes de confirmar la comprensión, completa en el formato: situación actual, problema o necesidad y objetivo.','err');t.requirement.understoodAt=now;t.requirement.understoodBy=meName();t.requirement.workflowStage='understood';auditTicket(t,'Confirmó comprensión del requerimiento','Situación actual, problema/necesidad y objetivo revisados antes de la evaluación IA');} save();render();toast(d.stage==='received'?'Recepción del formato registrada.':'Comprensión del requerimiento confirmada.'); },
@@ -5867,25 +5841,9 @@ Object.assign(CH, {
   globalGanttMode: el => { UI.globalGanttMode=el.value==='manual'?'manual':'date';render(); },
   globalGanttTargetUser: el => { UI.globalGanttTargetUser=String(el.value||meName());render(); },
   globalTicketItemField: el => {
-    if(!canEditModule('gantt')&&!canEditModule('ticket'))return;
-    const id=String(el.dataset.id||''), itemId=String(el.dataset.item||''), k=el.dataset.k;
-    const t=S.tickets[id] || (S.statusManual||[]).find(x=>String(x.id)===id);
-    if(!t||!itemId)return;
-    const item=ticketItems(t,true).find(x=>String(x.id)===itemId); if(!item)return;
-    const value=String(el.value||'').trim();
-    const start=k==='start'?value:(t.ganttOverrides?.[itemId]?.start??item.start??'');
-    const end=k==='end'?value:(t.ganttOverrides?.[itemId]?.end??item.end??'');
-    if(start&&end&&end<start)return toast('La fecha de cierre no puede ser anterior a la fecha de inicio.','err');
-    t.ganttOverrides=t.ganttOverrides||{};
-    const ov=t.ganttOverrides[itemId]||{};
-    ov[k]=k==='done'?!!el.checked:value;
-    if(k==='status'&&value==='Completado'){ov.done=true;ov.doneAt=Date.now();ov.doneBy=meName();}
-    if(k==='status'&&value!=='Completado'){ov.done=false;ov.doneAt=0;ov.doneBy='';}
-    ov.updatedAt=Date.now();ov.updatedBy=meName();
-    t.ganttOverrides[itemId]=ov;
-    if(S.tickets[id])auditTicket(t,'Actualizó actividad desde Gantt general',`${item.title||itemId} · ${k}: ${value}`);
-    else {S.log=(S.log||[]).concat({id:uid(),at:Date.now(),by:meName(),client:t.client||'',txt:`Actualizó actividad de Status desde Gantt general: ${item.title||itemId}`}).slice(-200);}
-    save(900);render();
+    if (!canEditModule('gantt') && !canEditModule('ticket')) return;
+    const err = itemSet(String(el.dataset.id || ''), String(el.dataset.item || ''), { [el.dataset.k]: String(el.value || '').trim() });
+    if (err) toast(err, 'err'); else save(900); render();
   },
   globalPlanField: el => {
     const p=(S.globalPlan||[]).find(x=>String(x.id)===String(el.dataset.id));if(!p)return;
@@ -5965,8 +5923,8 @@ document.addEventListener('input', e => {
   const el = e.target.closest('[data-ch="slackSearch"],[data-ch="slackAllSearch"]');
   if (!el) return;
   const all = el.dataset.ch === 'slackAllSearch';
-  if (all) UI.slackSearch.q = String(el.value || ''); else UI.slackView.q = String(el.value || '');
-  const q = norm(el.value || '');
+  if (all) UI.slackSearch.q = UI.cr.q = String(el.value || ''); else UI.slackView.q = String(el.value || '');
+  const q = norm(slackQ(el.value));
   const cards = all ? $$('.slack-all-channel-card') : $$('.slack-channel-card');
   let visible = 0;
   cards.forEach(card => {
@@ -6049,9 +6007,9 @@ function keepKpiItems(t) {
   rows.push({ id: `${id}::_`, ticketId: id, client: t.client || '', project: t.subject || '', title: t.subject || '', kind: '_ticket', who: agentName(t) || '', created: t.createdAt || '', closed: t.closedAt || Date.now() });
   S.kpiItems = (S.kpiItems || []).filter(x => x.ticketId !== id).concat(rows);
 }
-const keptItems = () => (S.kpiItems || []).filter(x => !S.tickets[x.ticketId]);
+const keptItems = () => (S.kpiItems || []).filter(x => !S.tickets[x.ticketId] || slackDone(S.tickets[x.ticketId]));
 const kpiGanttItems = () => globalGanttItems().concat(keptItems().filter(x => x.kind !== '_ticket').map(x => ({ ...x, recordId: x.ticketId, sourceLabel: 'Ticket cerrado' })));
-const kpiClosedTickets = () => Object.values(S.tickets || {}).concat(keptItems().filter(x => x.kind === '_ticket').map(x => ({ id: x.ticketId, subject: x.title, client: x.client, createdAt: x.created, closedAt: x.closed, _who: x.who })));
+const kpiClosedTickets = () => Object.values(S.tickets || {}).filter(t => !slackDone(t)).concat(keptItems().filter(x => x.kind === '_ticket').map(x => ({ id: x.ticketId, subject: x.title, client: x.client, createdAt: x.created, closedAt: x.closed, _who: x.who })));
 
 /* ---------- KPIs de tickets ---------- */
 const KF_LBL = { client: 'cliente', type: 'tipo', area: 'área', assignee: 'responsable', status: 'estado', priority: 'prioridad', source: 'origen', subject: 'asunto', is_open: 'abierto', on_time: 'cerrado a tiempo', overdue: 'vencido', reopened: 'reabierto', has_assignee: 'con responsable', has_due: 'con fecha comprometida', resolution_hours: 'horas hasta el cierre', resolution_days: 'días hasta el cierre', first_reply_hours: 'horas hasta la primera respuesta', age_days: 'días de antigüedad', late_days: 'días de retraso', reopens: 'reaperturas', hours_est: 'horas estimadas', hours_used: 'horas usadas', month: 'mes', week: 'semana', day: 'día' };
@@ -6177,7 +6135,7 @@ async function kfDetail(id) {
     openModal(`<div class="row sp"><div><h2>${esc(k.name)}</h2><p class="muted sm">${esc(kfExplain(job.spec))} ${ymLabel(UI.kf.from)} a ${ymLabel(UI.kf.to)}.</p></div><div class="row"><button class="btn" data-act="kfCsv">${ic('down', 13)} CSV</button><button class="btn" data-act="closeModal">Cerrar</button></div></div>
       <div class="kpi-detail-summary"><b>${esc(kpiFmt(r.value, k.unit))}</b><span>${esc(kpiState(k, r.value))} · ${r.n} ticket(s)</span></div>
       ${r.groups.length ? `<div class="table-scroll"><table class="tb"><thead><tr><th>${esc(KF_LBL[job.spec.group] || 'Grupo')}</th><th>Valor</th><th>Tickets</th></tr></thead><tbody>${r.groups.map(g => `<tr><td>${esc(g.k)}</td><td><b>${kpiFmt(g.v, k.unit)}</b></td><td>${g.n}</td></tr>`).join('')}</tbody></table></div>` : ''}
-      <h3 style="margin:16px 0 8px">Tickets que lo componen</h3>${r.rows.length ? `<div class="table-scroll"><table class="tb"><thead><tr><th>Ticket</th><th>Cliente</th><th>Responsable</th>${k.spec.cond ? '<th>Cumple</th>' : ''}<th>Creado</th><th>Cerrado</th><th>Días</th></tr></thead><tbody>${r.rows.map(x => `<tr><td><b>#${esc(x.ticket_id)}</b> ${esc(trunc(x.subject, 70))}</td><td>${kfCell(x.client)}</td><td>${kfCell(x.assignee)}</td>${k.spec.cond ? `<td>${kfCell(x.cumple)}</td>` : ''}<td>${kfDay(x.created_at)}</td><td>${kfDay(x.resolved_at)}</td><td>${kfCell(x.resolution_days)}</td></tr>`).join('')}</tbody></table></div>${r.rows.length === 500 ? '<p class="muted sm">Se muestran los 500 más recientes.</p>' : ''}` : '<div class="empty">Sin tickets en este periodo.</div>'}`);
+      <h3 style="margin:16px 0 8px">Tickets que lo componen</h3>${r.rows.length ? `<div class="table-scroll"><table class="tb"><thead><tr><th>Ticket</th><th>Cliente</th><th>Responsable</th>${k.spec.cond ? '<th>Cumple</th>' : ''}<th>Creado</th><th>Cerrado</th><th>Días</th></tr></thead><tbody>${r.rows.map(x => `<tr><td>${(t => `<b>${esc(t ? tRef(t) : '#' + x.ticket_id)}</b> ${esc(trunc(x.subject, 70))}${t && !t.zdClosed && isAdmin() ? `<div class="sm">${editBtn(t.id, 'close', 'Fecha comprometida: ' + (deliveryOf(t) ? fmtDue(deliveryOf(t).date) : 'sin fecha'))}</div>` : ''}`)(S.tickets[x.ticket_id])}</td><td>${kfCell(x.client)}</td><td>${kfCell(x.assignee)}</td>${k.spec.cond ? `<td>${kfCell(x.cumple)}</td>` : ''}<td>${kfDay(x.created_at)}</td><td>${kfDay(x.resolved_at)}</td><td>${kfCell(x.resolution_days)}</td></tr>`).join('')}</tbody></table></div>${r.rows.length === 500 ? '<p class="muted sm">Se muestran los 500 más recientes.</p>' : ''}` : '<div class="empty">Sin tickets en este periodo.</div>'}`);
   } catch (e) { openModal(`<div class="login-err">${esc(e.message)}</div><button class="btn" data-act="closeModal">Cerrar</button>`); }
 }
 function kfHistoryView() {
@@ -6383,7 +6341,9 @@ Object.assign(CH, {
 async function pollRev() {
   if (document.hidden || !session() || !C.identityVerified || (C.me && C.me.mustChange)) return;
   if (hasDb() && canSyncShared() && !SH.busy) { try { const r = await api('/rev'); if (r.rev !== SH.rev) await syncShared(); } catch (e) { SH.err = e.message; } }
-  if (UI.route.v === 'inbox' && UI.inbox.list && ++pollRev.n % 3 === 0) inLoad(true);
+  pollRev.n++;
+  if (UI.route.v === 'inbox' && UI.inbox.list && pollRev.n % 3 === 0) inLoad(true);
+  if (pollRev.n % 3 === 0) crLoad();
 }
 pollRev.n = 0;
 let tipEl = null;
@@ -6423,8 +6383,8 @@ function homeView() {
   ].filter(Boolean).slice(0, 4);
   const loading = !open.length && !S.lastSync;
   return `<div class="page home"><h1>${hola}, ${esc(prettyUser(meName()))}</h1><p class="lead">${loading ? 'Cargando tus tickets…' : late.length + wait.length ? `Tienes ${late.length + wait.length} asunto${late.length + wait.length === 1 ? '' : 's'} que atender primero.` : 'No hay nada vencido ni clientes esperando respuesta.'}</p>
-    <div class="home-ns">${card(wait.length, 'Clientes esperando', 'Escribieron y nadie respondió', owed('resp'), 1)}${card(late.length, 'Actividades vencidas', 'Ya pasó su fecha', owed('venc'), 1)}${card(next.length, 'Vencen en 7 días', 'Actividades con fecha próxima', owed('paso'))}${canIn ? card(inb.abiertos || 0, 'Mesa de ayuda', `${inb.sin_asignar || 0} sin responsable`, go('inbox')) : card(open.length, 'Tickets abiertos', 'Los que puedes ver', go('myTickets'))}</div>
-    <div class="home-2"><section class="card"><h3>Atiende primero</h3>${list.length ? `<ul class="home-list">${list.map(r => { const d = r.due ? String(r.due).slice(0, 10) : ''; return `<li><button data-act="openTicket" data-id="${esc(r.t.id)}"><span class="pill ${r.kind === 'paso' ? 'p-inference' : 'p-red'}">${r.kind === 'paso' && d === today ? 'Hoy' : HOME_WHY[r.kind]}</span><span class="ht"><b>${esc(r.t.subject)}</b><small>${esc([r.t.client || 'Sin cliente', '#' + r.t.id, r.kind !== 'resp' && r.what, d && 'fecha ' + d.split('-').reverse().join('/')].filter(Boolean).join(' · '))}</small></span>${ic('chev', 14)}</button></li>`; }).join('')}</ul>` : `<div class="empty">${loading ? 'Cargando…' : 'Todo al día.'}</div>`}
+    ${crHomeHTML()}<div class="home-ns">${card(wait.length, 'Clientes esperando', 'Escribieron y nadie respondió', owed('resp'), 1)}${card(late.length, 'Actividades vencidas', 'Ya pasó su fecha', owed('venc'), 1)}${card(next.length, 'Vencen en 7 días', 'Actividades con fecha próxima', owed('paso'))}${canIn ? card(inb.abiertos || 0, 'Mesa de ayuda', `${inb.sin_asignar || 0} sin responsable`, go('inbox')) : card(open.length, 'Tickets abiertos', 'Los que puedes ver', go('myTickets'))}</div>
+    <div class="home-2"><section class="card"><h3>Atiende primero</h3>${list.length ? `<ul class="home-list">${list.map(r => { const d = r.due ? String(r.due).slice(0, 10) : ''; return `<li><button data-act="openTicket" data-id="${esc(r.t.id)}"><span class="pill ${r.kind === 'paso' ? 'p-inference' : 'p-red'}">${r.kind === 'paso' && d === today ? 'Hoy' : HOME_WHY[r.kind]}</span><span class="ht"><b>${esc(r.t.subject)}</b><small>${esc([r.t.client || 'Sin cliente', tRef(r.t), r.kind !== 'resp' && r.what, d && 'fecha ' + d.split('-').reverse().join('/')].filter(Boolean).join(' · '))}</small></span>${ic('chev', 14)}</button></li>`; }).join('')}</ul>` : `<div class="empty">${loading ? 'Cargando…' : 'Todo al día.'}</div>`}
       ${noDate && canViewModule('owed') ? `<button class="btn sm" data-act="homeOwed" data-k="dato">${noDate} ticket${noDate === 1 ? '' : 's'} sin fecha de cierre: completar</button>` : ''}</section>
     <section class="card"><h3>Accesos rápidos</h3><div class="home-q">${quick.map(q => `<button ${q[0]}>${ic(q[1], 18)}<span><b>${q[2]}</b><small>${q[3]}</small></span></button>`).join('')}</div></section></div></div>`;
 }
@@ -6445,7 +6405,7 @@ function outlookHTML() {
   const o = UI.ms || {}, url = String(DEFAULT_WORKER_URL || S.settings.workerUrl || '').replace(/\/+$/, ''), old = o.ok && Date.now() - o.ok > 15 * 60000;
   if (o.connected) return `<div class="${o.error ? 'login-err' : 'mail-ok'}">${o.error ? `<b>Outlook necesita atención.</b><br>${esc(o.error)}` : `${ic('check', 14)} Conectado a ${esc(o.mail)}`}</div>
     <p class="sm">Abren ticket los correos de la carpeta <b>${esc(o.folder)}</b>. Última revisión: ${o.ok ? esc(ago(o.ok)) : 'todavía ninguna'}.</p>${old && !o.error ? '<div class="login-err">No se está revisando solo. En Cloudflare agrega el Cron Trigger <b>*/5 * * * *</b>.</div>' : ''}
-    <div class="row wrap"><button class="btn pri" data-act="msRun">Revisar ahora</button>${o.error ? '<button class="btn" data-act="msStart">Conectar de nuevo</button>' : ''}<button class="btn" data-act="msOff">Desconectar</button></div>`;
+    <div class="row wrap"><button class="btn pri" data-act="msRun">Revisar ahora</button>${o.error ? '<button class="btn" data-act="msStart">Conectar de nuevo</button>' : ''}${o.error ? '' : '<button class="btn" data-act="msStart">Cambiar de cuenta</button>'}<button class="btn" data-act="msOff">Desconectar</button></div><p class="muted sm">Al cambiar de cuenta, los tickets se conservan y las respuestas salen desde el correo nuevo. La cuenta actual sigue activa hasta que termines.</p>`;
   if (UI.msUrl) return `<div class="mail-steps"><b>Falta un paso</b><p>Inicia sesión con la cuenta que recibirá los tickets y acepta los permisos.</p><div class="row wrap"><a class="btn pri" href="${esc(UI.msUrl)}" target="_blank" rel="noopener noreferrer">Continuar en Microsoft</a><button class="btn" data-act="msCheck">Ya acepté</button></div></div>`;
   return `<div class="mail-steps"><b>Conectar Outlook</b><ol><li class="${o.ready ? 'done' : ''}">${o.ready ? 'Las claves de Microsoft ya están en el Worker.' : `Registra PM Hub en Microsoft y guarda sus tres claves en el Worker. Los pasos están en <b>OUTLOOK.md</b>. La dirección de redirección es:${copyRow('ms_red', url + '/mail/outlook')}`}</li>
     <li>Carpeta de Outlook que abrirá tickets. Si no existe, se crea:<input type="text" id="ms_folder" maxlength="60" value="${esc(o.folder || 'Tickets')}" style="margin-top:5px"></li></ol>
@@ -6485,13 +6445,15 @@ Object.assign(ACT, {
 
 /* ---------- Slack: todos los canales, con el motivo por el que alguno no se puede leer ---------- */
 const SL_F = [['all', 'Todos'], ['private', 'Privados'], ['public', 'Públicos'], ['zd', 'Con ticket de Zendesk'], ['nobot', 'Sin acceso del bot'], ['arch', 'Archivados']];
+/* También se puede pegar el enlace del canal o su ID. */
+const slackQ = v => (String(v || '').match(/(?:archives\/|client\/\w+\/)([CG][A-Z0-9]{6,})/) || [0, String(v || '')])[1];
 const slackNum = c => (String(c.name).match(/(?:^|[-_])(\d{3,7})(?=[-_]|$)/) || [])[1] || '';
 const slackTicketOf = c => Object.values(S.tickets || {}).find(t => !isSlackOnlyRecord(t) && String(t.slackId || '') === String(c.id));
 function slackSearchView() {
-  if (!isAdmin()) return myTicketsView();
+  if (!isAdmin()) return crAskView();
   const st = UI.slackSearch, f = st.f || 'all', all = (C.channels || []).map(c => ({ c, zt: slackTicketOf(c) }));
   const is = { all: () => true, private: x => x.c.private, public: x => !x.c.private, zd: x => x.zt || x.c.linkedToZendesk, nobot: x => x.c.is_member !== true && !x.c.archived, arch: x => x.c.archived };
-  const list = all.filter(is[f]).sort((a, b) => !!a.c.archived - !!b.c.archived || a.c.name.localeCompare(b.c.name, 'es')), q = norm(st.q || '');
+  const list = all.filter(is[f]).sort((a, b) => !!a.c.archived - !!b.c.archived || a.c.name.localeCompare(b.c.name, 'es')), q = norm(slackQ(st.q));
   const saved = new Set([...(S.slackNoTicket || []).map(String), ...(C.channels || []).filter(c => c.approvedAsSlackTicket === true).map(c => String(c.id))]);
   const hay = c => norm([c.name, c.id, c.topic, c.purpose].join(' ')), shown = list.filter(x => !q || hay(x.c).includes(q)).length;
   const selected = UI.slackView.detail && UI.slackView.detail.channel, bot = c => c.is_member === true;
@@ -6501,20 +6463,110 @@ function slackSearchView() {
     const b = (act, label, pri, x = id) => `<button class="btn sm ${pri ? 'pri' : ''}" data-act="${act}" data-id="${esc(x)}">${label}</button>`;
     let state = '', acts = '';
     if (zt) { state = `<span class="pill p-green">Ticket #${esc(zt.id)}</span>`; acts = b('openTicket', 'Abrir ticket', 1, String(zt.id)); }
+    else if (slackDone(rec)) { state = '<span class="pill p-grey">Ticket cerrado</span>'; acts = bot(c) ? b('slackReopen', 'Reabrir ticket', 1, rid) : b('slackConnect', 'Conectar bot', 1); }
     else if (approved) { state = `<span class="pill p-green">${ready ? 'Ticket activo' : client ? 'Falta recuperar la ficha' : 'Falta asignar cliente'}</span>`; if (bot(c)) acts = client ? b('openSlackOnlyTicket', ready ? 'Abrir ticket' : 'Reparar ficha', 1, rid) : b('slackChannelAssign', 'Asignar cliente', 1); else if (!c.archived) acts = b('slackConnect', 'Conectar bot', 1); }
     else if (c.archived) acts = bot(c) ? b('slackChannelOpen', 'Ver canal') : '';
+    else if (!bot(c) && (c.via || []).length) state += `<span class="pill p-inference">Está ${esc(c.via.map(prettyUser).join(', '))}</span>`;
     else if (!bot(c)) acts = b('slackConnect', 'Conectar bot', 1);
     else acts = b('slackChannelAdd', 'Activar ticket', 1) + b('slackChannelOpen', 'Ver canal');
     if (!zt && !approved && num && !S.tickets[num] && /^(ticket|dt|evo|evolutivo|pry|proyecto|deuda)/i.test(c.name)) acts += `<button class="btn sm" data-act="slackBring" data-id="${esc(id)}" data-n="${num}">Traer #${num} de Zendesk</button>`;
-    return `<article class="slack-channel-card slack-all-channel-card" data-channel-name="${esc(hay(c))}"><div class="row wrap"><span class="pill ${c.private ? 'p-cliente' : 'p-grey'}">${c.private ? 'Privado' : 'Público'}</span>${c.archived ? '<span class="pill p-grey">Archivado</span>' : ''}${bot(c) ? '' : '<span class="pill p-red">Sin acceso del bot</span>'}${state}</div><h3>#${esc(c.name)}</h3><p class="muted sm">${esc([c.topic || c.purpose || (c.num_members ? c.num_members + ' integrantes' : ''), c.created ? 'creado el ' + new Date(c.created * 1000).toLocaleDateString('es-PE') : ''].filter(Boolean).join(' · '))}</p><div class="sl-acts">${acts}</div></article>`;
+    return `<article class="slack-channel-card slack-all-channel-card" data-channel-name="${esc(hay(c))}"><div class="row wrap"><span class="pill ${c.private ? 'p-cliente' : 'p-grey'}">${c.private ? 'Privado' : 'Público'}</span>${c.archived ? '<span class="pill p-grey">Archivado</span>' : ''}${bot(c) ? '' : '<span class="pill p-red">Sin acceso del bot</span>'}${state}</div><h3>#${esc(c.name)}</h3><p class="muted sm">${esc([c.topic || c.purpose || (c.num_members ? c.num_members + ' integrantes' : ''), c.created ? 'creado el ' + new Date(c.created * 1000).toLocaleDateString('es-PE') : ''].filter(Boolean).join(' · '))}</p>${(c.via || []).length && !bot(c) ? `<p class="sm">Pídele a ${esc(prettyUser(c.via[0]))} que lo solicite aquí o que invite al bot en Slack.</p>` : ''}<div class="sl-acts">${acts}</div></article>`;
   };
-  const note = C.slackUserErr ? `<div class="login-err">No se pudieron leer tus canales privados: ${esc(C.slackUserErr)}</div>` : C.slackUserToken ? '' : `<details class="kf-explain"><summary><b>¿Falta un canal privado?</b></summary><p>Slack oculta al bot los canales privados donde no está invitado, incluso su nombre. Hay dos formas de verlos:</p><ul><li><b>Uno por uno:</b> en el canal, escribe <code>/invite @</code> y elige el bot de PM Hub.</li><li><b>Todos los tuyos:</b> agrega <code>SLACK_USER_TOKEN</code> al Worker. Los pasos están en <b>SLACK.md</b>.</li></ul></details>`;
+  const note = C.slackUserErr ? `<div class="login-err">No se pudieron leer tus canales privados: ${esc(C.slackUserErr)}</div>` : C.slackUserToken ? '' : `<details class="kf-explain"><summary><b>¿Falta un canal privado?</b></summary><p>Slack oculta al bot los canales privados donde no está invitado, incluso su nombre. Hay tres formas de verlos:</p><ul><li><b>Los de cada integrante:</b> cada persona pulsa <b>Conectar mi Slack</b> en esta pantalla.</li><li><b>Uno por uno:</b> en el canal, escribe <code>/invite @</code> y elige el bot de PM Hub.</li><li><b>Todos los tuyos:</b> agrega <code>SLACK_USER_TOKEN</code> al Worker. Los pasos están en <b>SLACK.md</b>.</li></ul></details>`;
   return `<div class="page wide-page slack-search-page"><div class="section-head"><div><h1>Canales de Slack</h1><p class="lead">Todos los canales que Slack entrega a PM Hub. Activa uno para seguirlo como ticket.</p></div><div class="row wrap"><button class="btn" data-act="slackRefresh">${ic('refresh', 14)} Actualizar canales</button><button class="btn" data-act="slackRepair">Reparar aprobaciones</button></div></div>
     ${UI.slackErr ? `<div class="login-err">${esc(UI.slackErr)}</div>` : ''}${note}
-    ${selected ? slackChannelDetailHTML() : C.channels.length ? `<div class="slack-list-toolbar"><input type="search" class="sl-q" data-ch="slackAllSearch" value="${esc(st.q)}" placeholder="Buscar por nombre, número o cliente" aria-label="Buscar canales"><span class="muted sm" data-slack-all-count>${shown} de ${list.length} canal(es)</span></div>
-    <div class="fbar" style="margin-bottom:14px">${SL_F.map(([k, l]) => `<button class="chip ${f === k ? 'on' : ''}" data-act="slackF" data-k="${k}">${l} <b>${all.filter(is[k]).length}</b></button>`).join('')}</div>
-    <div class="slack-channel-grid">${list.map(x => card(x).replace('<article ', q && !hay(x.c).includes(q) ? '<article hidden ' : '<article ')).join('')}<div class="empty" data-slack-all-empty ${shown ? 'hidden' : ''}>No hay canales con ese texto y filtro.</div></div>` : '<div class="empty">Todavía no hay canales cargados. Pulsa «Actualizar canales».</div>'}</div>`;
+    ${selected ? '' : crInboxHTML() + smHTML()}${selected ? slackChannelDetailHTML() : C.channels.length ? `<div class="slack-list-toolbar"><input type="search" class="sl-q" data-ch="slackAllSearch" value="${esc(st.q)}" placeholder="Buscar por nombre, número o enlace del canal" aria-label="Buscar canales"><span class="muted sm" data-slack-all-count>${shown} de ${list.length} canal(es)</span></div>
+    ${crModeHTML()}<div class="fbar" style="margin-bottom:14px">${SL_F.map(([k, l]) => `<button class="chip ${f === k ? 'on' : ''}" data-act="slackF" data-k="${k}">${l} <b>${all.filter(is[k]).length}</b></button>`).join('')}</div>
+    <div class="slack-channel-grid">${list.map(x => card(x).replace('<article ', q && !hay(x.c).includes(q) ? '<article hidden ' : '<article ')).join('')}<div class="empty" data-slack-all-empty ${shown ? 'hidden' : ''}>No aparece con ese texto y filtro. Si es privado, no está el bot ni nadie que haya conectado su Slack. Pide a un integrante que pulse «Conectar mi Slack» o que escriba <code>/invite @</code> en el canal y elija el bot.</div></div>` : '<div class="empty">Todavía no hay canales cargados. Pulsa «Actualizar canales».</div>'}</div>`;
 }
+/* ---------- Tickets de Slack: mismo trato que uno de Zendesk ----------
+   Slack no trae solicitante, agente, etiquetas ni formulario: aquí se escriben a mano. */
+const kindOf = t => { if (!isSlackOnlyRecord(t)) return t.type; const c = String(t.slackTypeCode || ((S.slackSpaces || {})[String(t.slackId)] || {}).typeCode || (String(t.ticketCode || '').match(/^([A-Z]+)-SL-/) || [])[1] || '').toLowerCase(); return TYPES[c] ? c : 'evo'; };
+const kindName = t => TYPES[kindOf(t)] || kindOf(t) || '';
+const tagOf = t => tagT(kindOf(t)) + (isSlackOnlyRecord(t) ? ' ' + tagT('slack') : '');
+/* Cerrado en PM Hub: la ficha se conserva para los KPIs y para poder reabrirla. */
+const slackDone = t => !!(t && t.slackClosed && t.slackClosed.at && isSlackOnlyRecord(t));
+function slackSettle() {
+  for (const t of Object.values(S.tickets || {})) {
+    if (!isSlackOnlyRecord(t)) continue;
+    if (!slackDone(t)) continue;
+    t.zdClosed = true; t.slackOnlyActive = false; t.readyToClose = false; UI.tabs = (UI.tabs || []).filter(x => x !== t.id);
+    if (!isAdmin()) continue;
+    // Si lo cerró un PM, sus actividades se guardan para los KPIs aquí, porque ese registro es de la propietaria.
+    if (!(S.kpiItems || []).some(x => x.ticketId === String(t.id) && x.kind === '_ticket' && x.closed === t.closedAt)) keepKpiItems(t);
+    const id = String(t.slackId || String(t.id).slice(6)), sp = (S.slackSpaces || {})[id];
+    if ((S.slackNoTicket || []).map(String).includes(id)) S.slackNoTicket = S.slackNoTicket.filter(x => String(x) !== id);
+    if (sp && sp.active !== false) S.slackSpaces[id] = { ...sp, active: false, updatedAt: Date.now() };
+  }
+}
+function slackClose(t, text) {
+  const at = Date.now(), from = statusOf(t);
+  t.closedAt = t.closedAt || at; t.slackClosed = { at, by: meName() }; t.internal = 'Cerrado';
+  t.statusHistory = (Array.isArray(t.statusHistory) ? t.statusHistory : []).concat(from !== 'Cerrado' ? [{ from, to: 'Cerrado', by: meName(), at }] : []).slice(-100);
+  auditTicket(t, 'Cerró y archivó el ticket', ''); slackSettle();
+  S.archive.unshift({ id: t.id, code: tRef(t), subject: t.subject, client: t.client, type: kindOf(t), closedAt: new Date(at).toISOString(), summary: text, by: meName() });
+  UI.tabs = UI.tabs.filter(x => x !== t.id); if (UI.route.v === 'ticket' && UI.route.id === t.id) UI.route = { v: 'dash', id: 'all' };
+  save(300, 'ticket');
+}
+Object.assign(ACT, {
+  slackReopen: d => {
+    if (!isAdmin()) return toast('Solo la cuenta administradora puede reabrir el ticket.', 'err');
+    const t = S.tickets[String(d.id)], id = t && String(t.slackId || ''), c = C.channels.find(x => String(x.id) === id);
+    if (!slackDone(t)) return toast('Ese ticket ya está abierto o no se conserva su ficha.', 'err');
+    if (!c || c.is_member !== true) return toast('El bot ya no está en ese canal. Conéctalo en «Canales de Slack» y vuelve a intentarlo.', 'err');
+    toggleSlackNoTicket(id, true, t.client || '', t.subject || '', kindOf(t));
+  }
+});
+const slackRO = t => !(isAdmin() || canEditModule('ticket'));
+function slackField(t, k, val, ph, list = '') { return slackRO(t) ? `<div class="field ro">${esc(val || '—')}</div>` : `<input type="text" data-ch="slackSet" data-k="${k}" data-id="${esc(t.id)}" value="${esc(val || '')}" placeholder="${ph}" ${list ? `list="${list}"` : ''}>`; }
+CH.slackSet = el => {
+  const t = T_(el.dataset.id), k = el.dataset.k, v = String(el.value || '').trim().slice(0, 300); if (!t || !isSlackOnlyRecord(t)) return;
+  const lbl = { contact: 'solicitante', lead: 'responsable', labels: 'etiquetas', hEst: 'horas estimadas', client: 'cliente' }[k]; if (!lbl) return;
+  if (k === 'client') {
+    if (!isAdmin()) return; if (v.length < 2) { toast('Escribe el nombre del cliente.', 'err'); return render(); }
+    const name = clientOptions().find(x => cmp(x) === cmp(v)) || v, id = String(t.slackId); t.client = name;
+    S.slackSpaces = S.slackSpaces || {}; S.slackSpaces[id] = { ...(S.slackSpaces[id] || {}), clients: [name], updatedAt: Date.now() };
+  } else if (k === 'hEst') {
+    const n = v.replace(',', '.'); if (n && !(Number(n) >= 0)) { toast('Escribe las horas con un número, por ejemplo 12.5.', 'err'); return render(); }
+    t.rep = { ...repOf(t), hEst: n };
+  } else if (k === 'labels') t.labels = [...new Set(v.split(',').map(x => x.trim()).filter(Boolean))].slice(0, 20);
+  else t[k] = v;
+  auditTicket(t, `Cambió ${lbl}`, v || 'vacío'); save(600, 'ticket'); render();
+};
+function slackOnlyPropsHTML(t) {
+  const channel = C.channels.find(c => String(c.id) === String(t.slackId)), members = C.slackMembers[t.id] || [], ns = nextStep(t), ro = slackRO(t), dv = deliveryOf(t), last = (t.statusHistory || []).slice(-1)[0];
+  const people = [...new Set([...members.map(m => slackDisplayName(t.id, m.id, { members })), ...whoSuggestions()])].filter(Boolean);
+  return `<div class="fgrid slack-only-props"><datalist id="dl_slk">${people.map(n => `<option value="${esc(n)}">`).join('')}</datalist><datalist id="dl_cli">${isAdmin() ? clientOptions().map(n => `<option value="${esc(n)}">`).join('') : ''}</datalist>
+    <label class="lb">Solicitante</label>${slackField(t, 'contact', t.contact, 'Quién lo pidió', 'dl_slk')}
+    <label class="lb">Responsable</label>${slackField(t, 'lead', t.lead, 'Quién lo atiende', 'dl_slk')}
+    <label class="lb">Responsable técnico</label><div class="field ro">${techCell(t)}</div>
+    <label class="lb">Estado general PM Hub</label>${ro ? `<div class="field ro">${esc(statusOf(t))}</div>` : `<select data-ch="internal" data-id="${esc(t.id)}"><option value="">Automático (${esc(derivedStatus(t))})</option>${ticketStatusOptions().map(s => `<option ${t.internal === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>`}${sigLine(t, 'estado')}${last ? `<div class="muted sm">Último cambio: ${esc(prettyUser(last.by))} · ${esc(fmtTS(last.at))}</div>` : ''}
+    <label class="lb">Tipo y nombre</label><div class="field row sp"><span>${tagOf(t)} ${esc(kindName(t))}</span>${isAdmin() ? `<button class="ibtn" data-act="slackChannelAssign" data-id="${esc(t.slackId)}" title="Editar tipo o nombre">${ic('edit', 13)}</button>` : ''}</div>
+    <label class="lb">Cliente</label>${isAdmin() ? slackField(t, 'client', t.client, 'Cliente', 'dl_cli') : `<div class="field ro">${esc(t.client || '—')}</div>`}
+    <label class="lb">Fecha de cierre</label>${ro ? `<div class="field ro">${esc(dv ? fmtDue(dv.date) : 'Sin fecha registrada')}</div>` : `<input type="date" data-ch="delivery" data-id="${esc(t.id)}" value="${esc(dv ? dv.date : '')}">`}
+    <label class="lb">Horas estimadas</label>${slackField(t, 'hEst', repOf(t).hEst, 'Ej. 12')}
+    <label class="lb">Canal de Slack</label><div class="field ro">${ic('hash', 14)} ${esc(channel?.name || t.slackName || 'Canal no disponible')}<div class="muted sm">${members.length || Number(channel?.num_members || 0)} integrante(s)</div></div>
+    <label class="lb">Etiquetas</label>${slackField(t, 'labels', (t.labels || []).join(', '), 'Separadas por comas')}
+    <label class="lb">Siguiente paso</label><div class="field ro">${ns ? `${esc(ns.text)}<div style="margin-top:6px">${ownP(ns.owner)} <span class="muted sm">${ns.due ? 'vence ' + fmtDue(ns.due) : ''}</span></div>` : '<span class="muted">Sin pasos pendientes</span>'}</div>
+  </div>`;
+}
+
+/* ---------- Conectar mi Slack: cada persona suma los canales privados donde está ---------- */
+UI.sm = null;
+async function smLoad(force) { if (!hasDb() || isClient() || (UI.sm && !force)) return; try { UI.sm = await api('/slack/me'); softRender(); } catch { /* el resto de la pantalla sigue funcionando */ } }
+function smHTML() {
+  const m = UI.sm; if (!m || (!m.ready && !isAdmin())) return '';
+  const steps = 'Configúralo una sola vez con los pasos de <b>SLACK.md</b>, sección «Conectar mi Slack».';
+  const who = isAdmin() && (m.people || []).length ? `<p class="muted sm">Conectados: ${m.people.map(p => `${esc(prettyUser(p.name))}${p.err ? ' <b>(debe conectar otra vez)</b>' : ` (${p.n})`}`).join(', ')}. El número indica sus canales privados.</p>` : '';
+  const btn = !m.ready ? '' : m.connected && !m.err ? `<div class="row"><button class="btn" data-act="smOff">Desconectar</button></div>` : `<div class="row"><button class="btn pri" data-act="smStart">Conectar mi Slack</button><button class="btn" data-act="smRefresh">Ya acepté</button></div>`;
+  return `<section class="cr-box sm-box"><h3>Canales privados ${m.connected ? `<span class="pill ${m.err ? 'p-red' : 'p-green'}">${m.err ? 'Vuelve a conectar' : 'Slack conectado'}</span>` : ''}</h3><p>${!m.ready ? `Cada integrante puede conectar su Slack para que aparezcan los canales privados donde está. ${steps}` : isAdmin() ? 'Verás los canales privados donde estás tú y los de cada persona que conecte su cuenta.' : (m.connected ? 'Ya puedes pedir los canales privados donde estás.' : 'Conecta tu cuenta para pedir los canales privados donde estás.') + ' La administradora verá el <b>nombre y el tema</b> de esos canales, no sus mensajes. Si acepta un canal que tú pidas, el bot entrará con tu permiso.'}</p>${who}${m.link ? `<p><a class="btn pri" href="${esc(m.link)}" target="_blank" rel="noopener">Continuar en Slack</a></p>` : ''}${btn}</section>`;
+}
+Object.assign(ACT, {
+  smStart: async (d, el) => { el.disabled = true; try { UI.sm = { ...UI.sm, link: (await post('/slack/me/start', {})).url }; } catch (e) { toast(e.message, 'err'); } render(); },
+  smRefresh: async () => { await smLoad(true); if (isAdmin()) await ACT.slackRefresh({}); else await crDir(true); render(); toast(UI.sm && UI.sm.connected ? 'Slack conectado.' : 'Todavía no figura conectado. Acepta el permiso en Slack.', UI.sm && UI.sm.connected ? '' : 'err'); },
+  smOff: async () => { if (!confirm('PM Hub dejará de ver los canales privados que solo conoce por tu cuenta. Los tickets ya creados se conservan. ¿Continuar?')) return; try { UI.sm = await post('/slack/me/off', {}); if (isAdmin()) await ACT.slackRefresh({}); else await crDir(true); toast('Tu Slack quedó desconectado.'); } catch (e) { toast(e.message, 'err'); } render(); }
+});
+['smStart', 'smRefresh', 'smOff'].forEach(x => VIEW_ACT.add(x));
 Object.assign(ACT, {
   slackF: d => { UI.slackSearch.f = d.k; render(); },
   slackConnect: async (d, el) => {
@@ -6538,6 +6590,198 @@ Object.assign(ACT, {
   }
 });
 VIEW_ACT.add('slackF');
+
+/* ---------- Pedidos de canales: el equipo pide, la cuenta administradora decide ---------- */
+UI.cr = { list: [], dir: null, note: '', err: '', q: '', busy: false };
+const crPending = () => UI.cr.list.filter(r => r.status === 'pending');
+const crLive = id => !!id && (isSlackOnlyApproved(id) || Object.values(S.tickets || {}).some(t => !isSlackOnlyRecord(t) && String(t.slackId || '') === String(id)) || (C.channels || []).some(c => String(c.id) === String(id) && c.linkedToZendesk));
+const crDate = t => new Date(t).toLocaleString('es-PE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+async function crLoad(detail = false) {
+  if (!session() || !C.identityVerified || !hasDb() || isClient() || (C.me && C.me.mustChange)) return;
+  const who = meName();
+  try {
+    const r = await api('/slack/requests' + (detail && isAdmin() ? '?detail=1' : '')); if (who !== meName()) return;
+    const old = new Map(UI.cr.list.map(x => [x.key, x])), sig = JSON.stringify(UI.cr.list);
+    UI.cr.list = (r.list || []).map(x => x.member === undefined && old.has(x.key) ? { ...x, member: old.get(x.key).member } : x);
+    crAlert(); if (JSON.stringify(UI.cr.list) !== sig) softRender();
+  } catch (e) { if (detail) { UI.cr.err = e.message; softRender(); } }
+}
+/* Cada aviso sale una vez por persona y navegador. */
+function crAlert() {
+  const k = 'pm_cr_seen_' + meName(), seen = loadJSON(k, {}), week = Date.now() - 7 * 864e5; let n = 0;
+  for (const r of UI.cr.list) {
+    const id = r.key + ':' + r.status + ':' + (r.doneAt || r.at); if (seen[id]) continue;
+    const txt = isAdmin() ? (r.status === 'pending' ? `${prettyUser(r.who)} pide agregar el canal #${r.name}` : '')
+      : r.doneAt > week && r.status === 'accepted' ? `Aceptaron tu pedido: #${r.name}` : r.doneAt > week && r.status === 'rejected' ? `No se aceptó tu pedido de #${r.name}${r.reason ? ': ' + r.reason : ''}` : '';
+    seen[id] = Date.now(); n++; if (txt) alertOnce('canal:' + id, '', 'canal', txt);
+  }
+  if (n) { try { localStorage.setItem(k, JSON.stringify(Object.fromEntries(Object.entries(seen).slice(-300)))); } catch { } updateBell(); }
+}
+async function crDir(force = false) {
+  if (UI.cr.busy) return; UI.cr.busy = true; UI.cr.err = '';
+  try { const r = await api('/slack/directory' + (force ? '?refresh=1' : '')); UI.cr.dir = r.channels || []; UI.cr.note = r.note || ''; } catch (e) { UI.cr.err = e.message; }
+  UI.cr.busy = false; softRender();
+}
+function crOpen() { if (!hasDb()) return; smLoad(); crLoad(true); if (!isAdmin()) crDir(); else if (UI.cr.open === undefined) api('/slack/directory/mode').then(r => { UI.cr.open = r.open; softRender(); }).catch(() => {}); }
+const crModeHTML = () => UI.cr.open === undefined ? '' : `<label class="row sm cr-mode"><input type="checkbox" data-ch="crMode" ${UI.cr.open ? 'checked' : ''}> El equipo puede encontrar por nombre los canales privados de esta lista. Para leerlos deben ser integrantes en Slack.</label>`;
+CH.crMode = async el => { const on = el.checked; try { UI.cr.open = (await post('/slack/directory/mode', { open: on })).open; toast(on ? 'El equipo ya encuentra todos los canales de la lista.' : 'Cada persona solo encuentra los privados donde está.'); } catch (e) { toast(e.message, 'err'); } render(); };
+VIEW_CH.add('crMode');
+
+/* Quien pide */
+function crAskView() {
+  const st = UI.cr, q = norm(slackQ(st.q)), dir = st.dir || [], hay = c => norm(c.name + ' ' + c.topic + ' ' + c.id), byCh = new Map(st.list.filter(r => r.channel).map(r => [String(r.channel), r]));
+  const mine = st.list.filter(r => r.status !== 'cancelled'), shown = dir.filter(c => !q || hay(c).includes(q)).length;
+  const label = r => r.status === 'pending' ? ['p-inference', 'Esperando respuesta'] : r.status === 'rejected' ? ['p-red', 'No aceptado'] : crLive(r.channel) || dir.some(c => c.id === r.channel && c.active) ? ['p-green', 'Aceptado'] : ['p-inference', 'Aceptado, en preparación'];
+  const card = c => {
+    const r = byCh.get(String(c.id)), wait = r && r.status === 'pending', t = Object.values(S.tickets).find(x => String(x.slackId || '') === String(c.id) && canOpenTicket(x.id));
+    const act = t ? `<button class="btn sm pri" data-act="${isSlackOnlyRecord(t) ? 'openSlackOnlyTicket' : 'openTicket'}" data-id="${esc(t.id)}">Abrir ticket</button>` : c.active ? `<span class="muted sm">${c.mine ? 'Aparecerá en Mis tickets al actualizar.' : 'Únete al canal en Slack para verlo en Mis tickets.'}</span>` : wait ? '' : `<button class="btn sm pri" data-act="crAsk" data-id="${esc(c.id)}">${r && r.status === 'rejected' ? 'Pedir otra vez' : 'Pedir este canal'}</button>`;
+    return `<article class="slack-channel-card slack-all-channel-card" data-channel-name="${esc(hay(c))}" ${q && !hay(c).includes(q) ? 'hidden' : ''}><div class="row wrap"><span class="pill ${c.private ? 'p-cliente' : 'p-grey'}">${c.private ? 'Privado' : 'Público'}</span>${c.active ? '<span class="pill p-green">Ya está en PM Hub</span>' : wait ? '<span class="pill p-inference">Pedido enviado</span>' : ''}</div><h3>#${esc(c.name)}</h3><p class="muted sm">${esc(c.topic || '')}</p><div class="sl-acts">${act}</div></article>`;
+  };
+  return `<div class="page wide-page slack-search-page"><div class="section-head"><div><h1>Canales de Slack</h1><p class="lead">Busca un canal y pide que se agregue. Cuando lo acepten, aparecerá en Mis tickets.</p></div><button class="btn" data-act="crRefresh">${ic('refresh', 14)} Actualizar</button></div>
+    ${!hasDb() ? '<div class="login-err">Los pedidos de canales necesitan Supabase.</div>' : ''}${st.err ? `<div class="login-err">${esc(st.err)}</div>` : ''}${st.note ? `<div class="ro-banner info">${esc(st.note)}</div>` : ''}
+    ${smHTML()}${mine.length ? `<section class="cr-box"><h3>Mis pedidos</h3>${mine.slice(0, 8).map(r => { const [k, l] = label(r); return `<div class="cr-row"><div><b>#${esc(r.name)}</b> <span class="pill ${k}">${l}</span><p class="muted sm">Pedido el ${esc(crDate(r.at))}${r.reason ? ' · Motivo: ' + esc(r.reason) : ''}</p></div>${r.status === 'pending' ? `<button class="btn sm" data-act="crCancel" data-key="${esc(r.key)}">Cancelar pedido</button>` : ''}</div>`; }).join('')}</section>` : ''}
+    <div class="slack-list-toolbar"><input type="search" class="sl-q" data-ch="slackAllSearch" value="${esc(st.q)}" placeholder="Buscar canal por nombre o número" aria-label="Buscar canales"><span class="muted sm" data-slack-all-count>${shown} de ${dir.length} canal(es)</span><button class="btn" data-act="crAsk">No encuentro mi canal</button></div>
+    <div class="slack-channel-grid">${st.dir ? dir.slice().sort((a, b) => b.mine - a.mine || a.name.localeCompare(b.name, 'es')).map(card).join('') : ''}<div class="empty" data-slack-all-empty ${st.dir && shown ? 'hidden' : ''}>${st.dir ? 'Ningún canal coincide. Usa «No encuentro mi canal» y escribe su nombre.' : st.err ? '' : 'Cargando canales…'}</div></div></div>`;
+}
+/* Quien decide */
+function crInboxHTML() {
+  const wait = crPending(), todo = UI.cr.list.filter(r => r.status === 'accepted' && r.channel && C.channels.length && !crLive(r.channel) && r.doneAt > Date.now() - 7 * 864e5);
+  if (!wait.length && !todo.length) return UI.cr.err ? `<div class="login-err">No se pudieron leer los pedidos: ${esc(UI.cr.err)}</div>` : '';
+  const row = r => {
+    const c = C.channels.find(x => String(x.id) === String(r.channel)), num = slackNum(r), near = r.channel ? [] : C.channels.filter(x => !x.archived), hit = near.find(x => norm(x.name) === norm(r.name)) || (num ? near.find(x => slackNum(x) === num) : null);
+    const info = r.member === false ? `<p class="cr-warn">No está en ese canal. Hasta que se una en Slack, no verá el ticket.</p>` : r.member === 'unknown' ? '<p class="cr-warn">No se pudo confirmar si está en el canal. Si no está, no verá el ticket.</p>' : '';
+    const pick = r.channel ? '' : near.length ? `<p class="cr-warn">Escribió el nombre a mano. Elige el canal:</p><select id="cr_${esc(r.key)}" aria-label="Canal que corresponde"><option value="">Elegir canal…</option>${near.map(x => `<option value="${esc(x.id)}" ${hit === x ? 'selected' : ''}>#${esc(x.name)}</option>`).join('')}</select>${hit ? '' : '<p class="muted sm">¿No aparece? Invita al bot en ese canal de Slack y pulsa «Actualizar canales».</p>'}` : '<p class="cr-warn">Escribió el nombre a mano. Pulsa «Actualizar canales» para elegirlo.</p>';
+    return `<div class="cr-row"><div><b>${esc(prettyUser(r.who))}</b> pide <b>#${esc(r.name)}</b> ${r.channel ? `<span class="pill ${r.private ? 'p-cliente' : 'p-grey'}">${r.private ? 'Privado' : 'Público'}</span>` : ''}<p class="muted sm">${esc(crDate(r.at))}${r.note ? ' · «' + esc(r.note) + '»' : ''}</p>${info}${c && !c.is_member ? '<p class="muted sm">Al aceptar, el bot de PM Hub entrará al canal y sus integrantes verán el aviso.</p>' : ''}${pick}</div><div class="row"><button class="btn pri" data-act="crAccept" data-key="${esc(r.key)}">Aceptar</button><button class="btn" data-act="crReject" data-key="${esc(r.key)}">Rechazar</button></div></div>`;
+  };
+  return `<section class="cr-box"><h3>Pedidos por revisar${wait.length ? ` (${wait.length})` : ''}</h3>${wait.map(row).join('')}${todo.map(r => `<div class="cr-row"><div><b>#${esc(r.name)}</b> <span class="pill p-inference">Aceptado</span><p class="muted sm">Falta crear su ticket en PM Hub.</p></div><button class="btn pri" data-act="crFinish" data-id="${esc(r.channel)}">Crear ticket</button></div>`).join('')}</section>`;
+}
+const crHomeHTML = () => { const w = isAdmin() ? crPending() : []; return w.length ? `<button class="cr-home" data-act="nav" data-v="slackSearch">${ic('hash', 16)}<span><b>${w.length === 1 ? `${esc(prettyUser(w[0].who))} pide agregar #${esc(w[0].name)}` : `${w.length} pedidos de canales por revisar`}</b></span></button>` : ''; };
+/* El ticket se crea con el mismo camino que «Activar ticket», así las reglas de acceso no cambian. */
+async function crActivate(id) {
+  let c = C.channels.find(x => String(x.id) === String(id));
+  if (!c || c.is_member !== true) { const r = await api('/slack/channels?refresh=1'); C.channels = r.channels || C.channels; c = C.channels.find(x => String(x.id) === String(id)); }
+  if (!c) throw new Error('El pedido quedó aceptado, pero Slack todavía no muestra el canal. Pulsa «Actualizar canales» y luego «Crear ticket».');
+  if (c.is_member !== true) c.is_member = true;   // el Worker acaba de confirmar que el bot entró
+  if (crLive(id)) { render(); return toast(`#${c.name} ya tenía ticket en PM Hub.`); }
+  toggleSlackNoTicket(id, true); toast(`Pedido aceptado: #${c.name} ya tiene ticket.`);
+}
+const crSwap = r => { UI.cr.list = UI.cr.list.map(x => x.key === r.key ? { ...r, member: x.member } : x); if (!UI.cr.list.some(x => x.key === r.key)) UI.cr.list.unshift(r); };
+Object.assign(ACT, {
+  crRefresh: () => { crLoad(true); crDir(true); },
+  crAsk: d => {
+    const c = d.id && (UI.cr.dir || []).find(x => String(x.id) === String(d.id));
+    openModal(`<div class="row sp"><h2>${c ? 'Pedir #' + esc(c.name) : 'Pedir un canal por su nombre'}</h2><button class="btn" data-act="closeModal">Cerrar</button></div>
+      ${c ? '' : `<p class="muted sm">Slack no muestra a PM Hub los canales privados donde no está su bot ni la administradora. Escribe el nombre tal como aparece en Slack.</p><label class="lb">Nombre del canal<input type="text" id="cr_name" maxlength="80" value="${esc(UI.cr.q)}" placeholder="ticket-1234-cliente"></label>`}
+      <label class="lb">¿Para qué lo necesitas? (opcional)<textarea id="cr_note" rows="3" maxlength="300"></textarea></label><div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn pri" data-act="crSend" data-id="${esc(c ? c.id : '')}">Enviar pedido</button></div>`);
+  },
+  crSend: async (d, el) => {
+    el.disabled = true;
+    try { const r = await post('/slack/requests', { channel: d.id || '', name: ($('#cr_name') || {}).value || '', note: ($('#cr_note') || {}).value || '' }); crSwap(r.request); closeModal(); render(); toast(`Pedido enviado: #${r.request.name}`); }
+    catch (e) { el.disabled = false; toast(e.message, 'err'); }
+  },
+  crCancel: async (d, el) => { el.disabled = true; try { crSwap((await post('/slack/requests/decide', { key: d.key, action: 'cancel' })).request); render(); toast('Pedido cancelado.'); } catch (e) { el.disabled = false; toast(e.message, 'err'); crLoad(); } },
+  crAccept: async (d, el) => {
+    const r = UI.cr.list.find(x => x.key === d.key), pick = r && !r.channel ? (document.getElementById('cr_' + d.key) || {}).value : ''; if (!r) return;
+    if (!r.channel && !pick) return toast('Elige primero a qué canal corresponde.', 'err');
+    el.disabled = true; el.textContent = 'Aceptando…';
+    let done = false;
+    try { const x = (await post('/slack/requests/decide', { key: d.key, action: 'accept', channel: pick })).request; done = true; crSwap(x); await crActivate(x.channel); }
+    catch (e) { toast(e.message, 'err'); if (done) render(); else { el.disabled = false; el.textContent = 'Aceptar'; crLoad(); } }
+  },
+  crFinish: async (d, el) => { el.disabled = true; try { await crActivate(d.id); } catch (e) { el.disabled = false; toast(e.message, 'err'); } },
+  crReject: d => { const r = UI.cr.list.find(x => x.key === d.key); if (r) openModal(`<div class="row sp"><h2>Rechazar #${esc(r.name)}</h2><button class="btn" data-act="closeModal">Cerrar</button></div><label class="lb">Motivo (opcional, lo verá ${esc(prettyUser(r.who))})<textarea id="cr_reason" rows="3" maxlength="300"></textarea></label><div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn pri" data-act="crRejectSend" data-key="${esc(d.key)}">Rechazar pedido</button></div>`); },
+  crRejectSend: async (d, el) => { el.disabled = true; try { crSwap((await post('/slack/requests/decide', { key: d.key, action: 'reject', reason: ($('#cr_reason') || {}).value || '' })).request); closeModal(); render(); toast('Pedido rechazado.'); } catch (e) { el.disabled = false; toast(e.message, 'err'); crLoad(); } }
+});
+['crRefresh', 'crAsk', 'crSend', 'crCancel', 'crAccept', 'crFinish', 'crReject', 'crRejectSend'].forEach(x => VIEW_ACT.add(x));
+
+/* ---------- Editar una actividad desde cualquier tabla ----------
+   Un solo lugar escribe la fecha: así Seguimiento, Gantt, Calendario y KPIs muestran siempre la misma. */
+const canEditItems = () => isAdmin() || canEditModule(moduleForRoute());
+function itemFind(tid, iid) {
+  if (tid === 'global') { const p = (S.globalPlan || []).find(x => String(x.id) === String(iid)); return p ? { t: null, p, i: { ...p, src: 'global', who: p.who || '' } } : null; }
+  const t = S.tickets[String(tid)] || (S.statusManual || []).find(x => String(x.id) === String(tid)); if (!t) return null;
+  return { t, i: iid ? ticketItems(t, true).find(x => String(x.id) === String(iid)) || null : null };
+}
+/* Devuelve un texto de error, o vacío si guardó. */
+function itemSet(tid, iid, ch) {
+  const f = itemFind(tid, iid); if (!f || !f.i) return 'La actividad ya no existe. Actualiza la página.';
+  const { t, i } = f, src = i.src, has = k => ch[k] !== undefined, start = has('start') ? ch.start : i.start, end = has('end') ? ch.end : i.end;
+  if (has('title') && !ch.title) return 'La actividad debe tener un nombre.';
+  if (start && end && end < start) { if (has('end') && has('start')) return 'La fecha de cierre no puede ser anterior al inicio.'; if (has('end')) { if (src !== 'paso' || i.start !== i.end) return 'La fecha de cierre no puede ser anterior al inicio.'; } else ch.end = start; }
+  const sign = { updatedBy: meName(), updatedAt: Date.now() }, done = has('status') ? ch.status === 'Completado' : has('done') ? !!ch.done : null;
+  const mark = o => { if (done !== null) Object.assign(o, { done, doneAt: done ? o.doneAt || Date.now() : 0, doneBy: done ? meName() : '' }); };
+  if (src === 'global') { const p = f.p; if (has('who') && !ch.who) return 'Escribe un responsable.'; for (const k of ['title', 'kind', 'area', 'who', 'assignedUser', 'start', 'end', 'status']) if (has(k)) p[k] = ch[k]; mark(p); Object.assign(p, sign); auditAdmin('Editó actividad del Gantt general', p.title); return ''; }
+  const all = t.ganttOverrides = t.ganttOverrides || {}, ov = { ...(all[iid] || {}) }, own = src === 'paso' || src === 'plan' ? (src === 'paso' ? t.steps : t.plan).find(x => String(x.id) === String(iid)) : null;
+  if (own) {
+    // Ajustes antiguos del Gantt: se pasan al dato real si siguen siendo coherentes con lo nuevo.
+    if (has('start') || has('end')) for (const k of ['start', 'end']) if (!has(k) && ov[k]) { if (k === 'start' ? !ch.end || ov.start <= ch.end : !ch.start || ov.end >= ch.start) own[k === 'end' && src === 'paso' ? 'due' : k] = ov[k]; delete ov[k]; }
+    const name = { title: 'text', ...(src === 'paso' ? { end: 'due' } : {}) };
+    for (const k of ['title', 'area', 'who', 'assignedUser', 'start', 'end']) if (has(k)) {
+      own[name[k] || k] = k === 'end' && src === 'paso' && ch.end ? dueJoin(ch.end, has('time') ? ch.time : dueSplit(own.due).time) : ch[k];
+      delete ov[k];   // un ajuste antiguo del Gantt ya no tapa el dato real
+    }
+    if (src === 'paso' && has('end') && !has('start') && own.start && ch.end && ch.end < String(own.start).slice(0, 10)) own.start = '';
+    if (src === 'plan') { if (has('kind')) { own.kind = ch.kind; delete ov.kind; } if (has('status')) { own.status = ch.status; delete ov.status; } } else { if (has('kind')) ov.kind = ch.kind; if (has('status')) ov.status = ch.status; }
+    if (done !== null) { ['done', 'doneAt', 'doneBy'].forEach(k => delete ov[k]); if (!done && src === 'paso' && ov.status === 'Completado') delete ov.status; }
+    mark(own); Object.assign(own, sign);
+  } else {
+    const close = i.main || src === 'manual';
+    if (close && (has('end') || has('start'))) { const d = has('end') ? ch.end : ch.start; t.deliveryManual = d; delete ov.start; delete ov.end; }
+    else for (const k of ['start', 'end']) if (has(k)) ov[k] = ch[k];
+    for (const k of ['title', 'kind', 'area', 'who', 'assignedUser', 'status']) if (has(k)) ov[k] = ch[k];
+    mark(ov); Object.assign(ov, sign);
+  }
+  if (Object.keys(ov).length) all[iid] = ov; else delete all[iid];
+  if (S.tickets[t.id]) auditTicket(t, 'Editó actividad', `${ch.title || i.title}${has('end') ? ' · vence ' + (ch.end || 'sin fecha') : ''}`);
+  else S.log = (S.log || []).concat({ id: uid(), at: Date.now(), by: meName(), client: t.client || '', txt: `Editó actividad: ${ch.title || i.title}` }).slice(-200);
+  return '';
+}
+const editBtn = (tid, iid, html, tip = 'Modificar') => canEditItems() ? `<button class="cell-edit" data-act="itemEdit" data-id="${esc(tid)}" data-iid="${esc(iid)}" title="${tip}">${html}${ic('edit', 11)}</button>` : html;
+function itemModal(tid, iid) {
+  const isNew = iid === 'new', isClose = iid === 'close', f = itemFind(tid, isNew || isClose ? '' : iid); if (!f || (!isNew && !isClose && !f.i)) return toast('La actividad ya no existe. Actualiza la página.', 'err');
+  const { t, i } = f, head = (h, sub) => `<div class="row sp"><div><h2>${h}</h2><p class="muted sm">${esc(sub)}</p></div><button class="btn" data-act="closeModal">Cerrar</button></div>`, sub = t ? `${tRef(t)} · ${t.subject}` : `${i.client || ''} · ${i.project || ''}`;
+  const save = `<div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn pri" data-act="itemSave" data-id="${esc(tid)}" data-iid="${esc(iid)}">Guardar</button></div>`;
+  const zdDate = t && zdDelivery(t), back = (id, d) => `<p class="muted sm">En Zendesk la fecha es <b>${esc(fmtDue(d))}</b>. Tu cambio vale solo en PM Hub. <button class="btn sm" data-act="itemReset" data-id="${esc(tid)}" data-iid="${esc(id)}">Usar la de Zendesk</button></p>`;
+  if (isClose) { const dv = deliveryOf(t); return openModal(head('Fecha de cierre', sub) + `<label class="lb">Fecha comprometida de entrega<input type="date" id="it_end" value="${esc(dv ? dv.date : '')}"></label>${t.deliveryManual && zdDate ? back('close', zdDate.date) : zdDate ? '<p class="muted sm">Esta fecha viene de Zendesk. Si la cambias aquí, el cambio vale solo en PM Hub; para corregir el origen, edítala en Zendesk.</p>' : '<p class="muted sm">Se guarda en PM Hub, no en Zendesk.</p>'}${save}`); }
+  const x = i || { title: '', kind: 'tarea', area: '', who: '', start: '', end: '', src: 'paso' }, own = x.src === 'paso' && i ? (t.steps || []).find(s => String(s.id) === String(iid)) : null, raw = x.src === 'zendesk' ? zdItems(t).find(z => z.id === iid) : null, moved = raw && (raw.start !== x.start || raw.end !== x.end), st = x.status || (x.done ? 'Completado' : '');
+  openModal(head(isNew ? 'Agregar siguiente paso' : 'Modificar actividad', sub) + `<label class="lb">¿Qué hay que hacer?<input type="text" id="it_title" value="${esc(x.title)}"></label>
+    <div class="create-user-grid"><label class="lb">Encargado<input type="text" id="it_who" list="dl_who" value="${esc(x.who === 'Por asignar' ? '' : x.who)}" placeholder="Nombre, tenga o no cuenta"></label><label class="lb">Área<select id="it_area">${areaOpts(x.area || '')}</select></label></div>
+    <div class="create-user-grid"><label class="lb">Inicio<input type="date" id="it_start" value="${esc(own && !own.start ? '' : x.start)}"></label><label class="lb">Vence<input type="date" id="it_end" value="${esc(x.end)}"></label></div>
+    <div class="create-user-grid">${x.src === 'paso' ? `<label class="lb">Hora (opcional)<input type="time" id="it_time" value="${esc(own ? dueSplit(own.due).time : '')}"></label>` : ''}${isNew ? `<label class="lb">Le toca a<select id="it_owner"><option value="inference">Inference</option><option value="cliente">Cliente</option></select></label>` : `<label class="lb">Tipo<select id="it_kind">${[['tarea', 'Tarea'], ['hito', 'Hito'], ['entregable', 'Entregable']].map(([v, l]) => `<option value="${v}" ${x.kind === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label><label class="lb">Estado<select id="it_status"><option value="">Según sus fechas</option>${['Por iniciar', 'En curso', 'Esperando cliente', 'En espera', 'Bloqueado', 'En revisión', 'Completado'].map(v => `<option ${st === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label>`}</div>
+    ${moved ? back(iid, raw.end) : x.main && t.deliveryManual && zdDate ? back('close', zdDate.date) : raw ? '<p class="muted sm">Esta fecha viene de Zendesk. Si la cambias aquí, el cambio vale solo en PM Hub; para corregir el origen, edítala en Zendesk.</p>' : ''}${save}${whoDatalist()}`);
+}
+function itemSave(d) {
+  const v = id => String(($('#' + id) || {}).value || '').trim(), t = S.tickets[String(d.id)];
+  if (d.iid === 'close') { t.deliveryManual = v('it_end'); const z = zdDelivery(t); if (z && z.date === t.deliveryManual) t.deliveryManual = ''; auditTicket(t, 'Actualizó fecha de cierre', v('it_end') || 'Sin fecha'); }
+  else if (d.iid === 'new') {
+    if (!v('it_title')) return toast('Escribe qué hay que hacer.', 'err'); if (v('it_start') && v('it_end') && v('it_end') < v('it_start')) return toast('La fecha de cierre no puede ser anterior al inicio.', 'err');
+    t.steps = t.steps || []; t.steps.push({ id: uid(), type: 'siguiente', text: v('it_title'), owner: v('it_owner'), due: v('it_end') ? dueJoin(v('it_end'), v('it_time')) : '', start: v('it_start'), area: v('it_area'), who: v('it_who') || (v('it_owner') === 'cliente' ? contactName(t) : agentName(t)) || '', done: false, src: 'manual', by: meName() }); auditTicket(t, 'Agregó siguiente paso', v('it_title'));
+  } else {
+    const f = itemFind(d.id, d.iid), i = f && f.i, own = i && i.src === 'paso' && f.t.steps.find(s => String(s.id) === String(d.iid)), ch = {}; if (!i) return toast('La actividad ya no existe.', 'err');
+    // Solo se escribe lo que cambió: lo demás puede haberlo editado otra persona mientras tanto.
+    const was = { title: i.title, who: i.who === 'Por asignar' ? '' : i.who, area: i.area || '', start: own && !own.start ? '' : i.start, end: i.end, kind: i.kind, status: i.status || (i.done ? 'Completado' : '') };
+    for (const k of Object.keys(was)) { const n = v('it_' + k); if (n !== String(was[k] || '')) ch[k] = n; }
+    if (own && v('it_time') !== dueSplit(own.due).time) { ch.time = v('it_time'); ch.end = v('it_end'); }
+    if (ch.start !== undefined && ch.end === undefined && ch.start && i.end && i.end < ch.start) return toast('La fecha de cierre no puede ser anterior al inicio.', 'err');
+    if (Object.keys(ch).length) { const err = itemSet(d.id, d.iid, ch); if (err) return toast(err, 'err'); }
+  }
+  save(400); closeModal(); render(); toast('Cambio guardado.');
+}
+Object.assign(ACT, {
+  kpiDefaults: () => { if (!isAdmin()) return; const add = defaultKpiCatalog().filter(k => !(S.kpiCatalog || []).some(x => x.id === k.id)); S.kpiCatalog = (S.kpiCatalog || []).concat(add); auditAdmin('Recuperó indicadores predeterminados', add.length + ' indicadores'); save(400); render(); toast(`${add.length} indicadores recuperados.`); },
+  itemEdit: d => itemModal(d.id, d.iid), itemSave,
+  itemReset: d => { const t = S.tickets[String(d.id)]; if (!t) return; if (d.iid === 'close') t.deliveryManual = ''; const ov = (t.ganttOverrides || {})[d.iid]; if (ov) { delete ov.start; delete ov.end; } auditTicket(t, 'Volvió a la fecha de Zendesk', ''); save(400); closeModal(); render(); toast('Se usa la fecha de Zendesk.'); }
+});
+
+/* ---------- Personas del Gantt: con cuenta y sin cuenta ---------- */
+const ganttWho = x => { const w = String(x.who || '').trim(); if (w && norm(w) !== 'por asignar') return w; const t = S.tickets[String(x.recordId || '')], s = x.src === 'paso' && t && (t.steps || []).find(z => String(z.id) === String(x.id)); return t && !(s && s.owner === 'cliente') ? agentName(t) || '' : ''; };
+function ganttOutside(users) {
+  const m = new Map();
+  for (const x of globalGanttItems()) for (const n of ganttWho(x).split(/\s*[,;/]\s*|\s+y\s+/).map(z => z.trim())) {
+    if (!n || /^(cliente|inference|por asignar)$/i.test(n)) continue; const k = cmp(n), e = m.get(k); if (e) e.n++; else m.set(k, { name: n, n: 1 });
+  }
+  return [...m.values()].filter(e => !users.some(u => ganttAssignedTo({ who: e.name }, u.user))).sort((a, b) => a.name.localeCompare(b.name, 'es'));
+}
 
 /* ---------- arranque ---------- */
 (async function init() {
