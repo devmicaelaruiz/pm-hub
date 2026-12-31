@@ -1,5 +1,5 @@
 'use strict';
-const VERSION = 'v6.7.4';
+const VERSION = 'v6.7.5';
 const DEFAULT_WORKER_URL = String((window.PM_HUB_CONFIG && window.PM_HUB_CONFIG.workerUrl) || '').trim().replace(/\/+$/, '');
 
 /* ---------- utilidades ---------- */
@@ -1480,11 +1480,13 @@ function ticketHoursUsed(t, month) {
   return Math.round(n * 100) / 100;
 }
 const monthName = m => new Date(m + '-01T00:00:00').toLocaleDateString('es-PE', { month: 'long', year: 'numeric' });
-/* Explica en pantalla las horas que cambiaron de mes por el cierre. */
+/* Dice de qué mes son las horas cuando el requerimiento no tiene ninguna en el mes consultado. */
 function shiftNote(t, month) {
-  const by = hoursByMonth(t), shift = closeShift(t, by); if (!shift) return '';
-  if (month === shift) return 'Horas de ' + [...by.keys()].filter(k => k < shift).sort().map(monthName).join(' y ') + ', cuentan en el mes de cierre';
-  return month < shift && by.has(month) ? `${fmtH(by.get(month))} de este mes cuentan en ${monthName(shift)}, mes de cierre` : '';
+  const by = hoursByMonth(t), shift = closeShift(t, by), join = a => a.length > 1 ? a.slice(0, -1).join(', ') + ' y ' + a[a.length - 1] : a[0], ks = [...by.keys()].sort();
+  if (!ks.length) return '';
+  if (month === shift) return `Son horas de ${join(ks.filter(k => k < shift).map(monthName))}. Sin horas en ${monthName(month)}`;
+  if (!by.has(month)) return `Tiene ${join(ks.map(k => `${fmtH(by.get(k))} en ${monthName(k)}`))}. Sin horas en ${monthName(month)}`;
+  return shift && month < shift ? `${fmtH(by.get(month))} de este mes cuentan en ${monthName(shift)}, mes de cierre` : '';
 }
 function hourRecords() {
   const records = new Map();
@@ -1602,13 +1604,11 @@ function monthRecords(m) {
   }
   return out;
 }
-const recFilter = (cl, s = UI.st) => x => (cl === '*' || (cl === '__none__' ? !x.t.client : norm(x.t.client) === norm(cl))) && (s.closed || !x.closed) && (!s.types.length || s.types.includes(x.type));
-/* Filtros de la vista «Horas del mes»; recFilter son los del «Reporte de avance». */
 const hrFilter = (cl, s = UI.st) => x => (cl === '*' || (cl === '__none__' ? !x.t.client : norm(x.t.client) === norm(cl)))
   && (s.show === 'all' || (s.show === 'cancel' ? x.cancel : (s.show === 'closed') === x.closed)) && (!s.src || (s.src === 'slack' ? /^slack/.test(x.src) : x.src === s.src)) && (!s.types.length || s.types.includes(x.type));
 const stClientSel = () => { const all = statusClients(), c = UI.st.client || all[0] || '*'; return ['*', '__none__'].includes(c) ? c : all.find(x => norm(x) === norm(c)) || c; };
 function statusList() {
-  const cl = stClientSel(), list = monthRecords(UI.st.month).filter(recFilter(cl)).map(x => x.t);
+  const cl = stClientSel(), list = monthRecords(UI.st.month).filter(hrFilter(cl)).map(x => x.t);
   return { cl, list: list.sort((a, b) => String(a.ticketNo || a.id).localeCompare(String(b.ticketNo || b.id), 'es', { numeric: true, sensitivity: 'base' })) };
 }
 /* Lee de Zendesk los tickets cerrados desde el inicio del mes, aunque ya no estén en la plataforma. */
@@ -1704,7 +1704,7 @@ const UI = {
   route: { v: 'home', id: 'all' }, tabs: [], tab: {}, tpl: {}, extra: {}, busy: {}, sync: '', err: '', bell: false,
   fAll: { types: [], q: '', status: '', client: '', owner: '', slack: '', attention: false },
   cal: { y: new Date().getFullYear(), m: new Date().getMonth(), types: [], hitos: true, tareas: true, rem: false, area: '', who: '' },
-  st: { client: '', month: isoDay(new Date()).slice(0, 7), date: isoDay(new Date()), types: [], tab: 'hours', show: 'all', src: '', closed: true, edit: false }, slackView: { q: '', selected: '', detail: null, loading: false, tab: 'channels', detailTab: 'activity', privacy: 'all' }, slackSearch: { q: '' }, globalGanttSource: 'all', globalGanttClient: '*', globalGanttScope: 'all', globalGanttTargetUser: '', clientStatusClient: '', gz: 1, nu: { user: '', pass: '' },
+  st: { client: '', month: isoDay(new Date()).slice(0, 7), date: isoDay(new Date()), types: [], show: 'all', src: '' }, slackView: { q: '', selected: '', detail: null, loading: false, tab: 'channels', detailTab: 'activity', privacy: 'all' }, slackSearch: { q: '' }, globalGanttSource: 'all', globalGanttClient: '*', globalGanttScope: 'all', globalGanttTargetUser: '', clientStatusClient: '', gz: 1, nu: { user: '', pass: '' },
   loginMsg: '', loginForm: { url: '', user: '' },
   daily: { scope: 'all' }, pend: { owner: '', type: '', overdue: false }, tplEdit: null, forceMeta: false,
   ticketAcl: {}, clientMeetings: { client: '' }, myTickets: { q: '', loading: false, loaded: false },
@@ -3219,7 +3219,7 @@ function totalsCard() {
   const cl = [...new Set([...statusClients(), ...Object.keys(S.clientCfg || {})])].sort((a, b) => a.localeCompare(b)), byClient = hoursByClient(month);
   return `<div class="card" style="margin-bottom:16px"><h3>Control de bolsas de horas por cliente</h3>
     <div class="muted sm" style="margin:4px 0 10px">Conserva el total estimado de requerimientos y configura las horas contratadas por mes y el umbral de aviso. El consumo se calcula sumando los registros de tiempo y los ajustes manuales de todos los tickets y requerimientos del cliente, incluso si están cerrados. Periodo actual: <b>${esc(month)}</b>.</div>
-    ${cl.length ? `<div class="table-scroll"><table class="tb"><thead><tr><th>Cliente</th><th>Horas estimadas de requerimientos</th><th>Bolsa mensual contratada</th><th>Avisar cuando queden (h)</th><th>Horas consumidas</th><th>Saldo</th><th>Estado</th></tr></thead><tbody>${cl.map(c => { const info = hourPackInfo(c, month, byClient); const cls = info.tone === 'bad' ? 'p-red' : info.tone === 'warning' ? 'p-cliente' : info.tone === 'good' ? 'p-green' : 'p-grey'; const estimated = Object.values(S.tickets).filter(t => norm(t.client) === norm(c) && zdOpen(t)).reduce((sum, t) => sum + (parseFloat(repHoursEst(t)) || 0), 0); return `<tr><td><b>${esc(c)}</b></td><td><input type="number" step="0.5" min="0" style="width:125px" data-ch="cfgField" data-c="${esc(c)}" data-k="totalEst" value="${esc(cfgGet(c).totalEst)}" placeholder="${esc(fmtH(estimated))}"></td><td><input type="number" step="0.25" min="0" style="width:125px" data-ch="cfgField" data-c="${esc(c)}" data-k="bolsa" value="${esc(cfgGet(c).bolsa)}" placeholder="Sin bolsa"></td><td><input type="number" step="0.25" min="0" style="width:105px" data-ch="cfgField" data-c="${esc(c)}" data-k="alertAt" value="${esc(cfgGet(c).alertAt)}"></td><td class="num">${fmtH(info.used)}</td><td class="num">${info.bag > 0 ? fmtH(info.remaining) : '—'}</td><td><span class="pill ${cls}">${esc(info.label)}</span></td></tr>`; }).join('')}</tbody></table></div>` : '<div class="muted">Aún no hay clientes cargados.</div>'}
+    ${cl.length ? `<div class="table-scroll"><table class="tb"><thead><tr><th>Cliente</th><th>Horas estimadas de requerimientos</th><th>Bolsa mensual contratada</th><th>Avisar cuando queden (h)</th><th>Horas consumidas</th><th>Saldo</th><th>Estado</th><th>Plataforma</th><th>Logo para el cliente (URL)</th></tr></thead><tbody>${cl.map(c => { const info = hourPackInfo(c, month, byClient); const cls = info.tone === 'bad' ? 'p-red' : info.tone === 'warning' ? 'p-cliente' : info.tone === 'good' ? 'p-green' : 'p-grey'; const estimated = Object.values(S.tickets).filter(t => norm(t.client) === norm(c) && zdOpen(t)).reduce((sum, t) => sum + (parseFloat(repHoursEst(t)) || 0), 0); return `<tr><td><b>${esc(c)}</b></td><td><input type="number" step="0.5" min="0" style="width:125px" data-ch="cfgField" data-c="${esc(c)}" data-k="totalEst" value="${esc(cfgGet(c).totalEst)}" placeholder="${esc(fmtH(estimated))}"></td><td><input type="number" step="0.25" min="0" style="width:125px" data-ch="cfgField" data-c="${esc(c)}" data-k="bolsa" value="${esc(cfgGet(c).bolsa)}" placeholder="Sin bolsa"></td><td><input type="number" step="0.25" min="0" style="width:105px" data-ch="cfgField" data-c="${esc(c)}" data-k="alertAt" value="${esc(cfgGet(c).alertAt)}"></td><td class="num">${fmtH(info.used)}</td><td class="num">${info.bag > 0 ? fmtH(info.remaining) : '—'}</td><td><span class="pill ${cls}">${esc(info.label)}</span></td><td><input type="text" style="width:170px" data-ch="cfgField" data-c="${esc(c)}" data-k="plataforma" value="${esc(cfgGet(c).plataforma)}" placeholder="Ej. Zendesk con Five9"></td><td><input type="url" style="width:170px" data-ch="cfgField" data-c="${esc(c)}" data-k="image" value="${esc(cfgGet(c).image || '')}" placeholder="https://…"></td></tr>`; }).join('')}</tbody></table></div>` : '<div class="muted">Aún no hay clientes cargados.</div>'}
     <div class="muted sm" style="margin-top:9px">Los avisos se generan una vez por cliente, por periodo y por etapa: próximo al límite, límite alcanzado y bolsa excedida.</div></div>`;
 }
 
@@ -3298,7 +3298,7 @@ function timeEntryModal(id) {
   const total = ticketHoursUsed(t, month);
   openModal(`<div class="hour-entry-modal">
     <div class="row sp"><div><h2>Registrar horas · ${esc(t.client || 'Sin cliente')}</h2><p class="muted sm">${esc(t.subject || ('Ticket #' + t.id))} · Periodo ${esc(month)}</p></div><button class="ibtn" data-act="closeModal" aria-label="Cerrar">${ic('x',18)}</button></div>
-    <div class="hour-entry-total"><span>Consumo acumulado de este requerimiento</span><b>${fmtH(total)}</b></div>${note ? `<p class="muted sm">${esc(note)}. Si registras horas en ${esc(monthName(shift))}, cada mes contará solo las suyas.</p>` : ''}
+    <div class="hour-entry-total"><span>Consumo acumulado de este requerimiento</span><b>${fmtH(total)}</b></div>${note ? `<p class="muted sm">${esc(note)}.${shift ? ` Si registras horas en ${esc(monthName(shift))}, cada mes contará solo las suyas.` : ''}</p>` : ''}
     <div class="create-user-grid">
       <label class="lb">Fecha de inicio<input type="date" id="te_date" value="${esc(defaultDate)}" required></label>
       <label class="lb">Fecha fin<input type="date" id="te_date_end" value="${esc(defaultDate)}" min="${esc(defaultDate)}" required></label>
@@ -3386,10 +3386,6 @@ const CANCEL_ACT = {
     auditTicket(t, 'Quitó la cancelación', ''); save(900, 'status'); closeModal(); render(); toast('Se quitó la cancelación.');
   }
 };
-function hrTabs() {
-  const b = (k, l) => `<button class="${(UI.st.tab === 'report' ? 'report' : 'hours') === k ? 'on' : ''}" data-act="stTab" data-t="${k}">${l}</button>`;
-  return `<div class="tk-tabs hr-tabs noprint">${b('hours', 'Horas del mes')}${b('report', 'Reporte de avance')}</div>`;
-}
 function hrFilters(clients, cl) {
   const s = UI.st, base = monthRecords(s.month).filter(hrFilter(cl, { ...s, types: [] })), types = Object.keys(TYPES).filter(k => s.types.includes(k) || base.some(x => x.type === k));
   const show = [['all', 'Abiertos y cerrados'], ['open', 'Abiertos'], ['closed', 'Cerrados'], ['cancel', 'Cancelados']];
@@ -3409,6 +3405,44 @@ function hrNote(m) {
   if (!z || z.busy || !z.at) return `<div class="muted sm noprint hr-note">Leyendo los tickets cerrados del mes en Zendesk…</div>`;
   return `<div class="muted sm noprint hr-note row sp"><span>Cerrados leídos de Zendesk ${esc(ago(z.at))}.${z.rec ? ` Se recuperaron las horas de ${z.rec} ticket(s) que ya se habían quitado.` : ''}${z.more ? ' <b>Zendesk entrega como máximo 1.000 resultados: podrían faltar los más antiguos.</b>' : ''}</span>${btn}</div>`;
 }
+function recActions(t) {
+  const can = t.closedRec ? isAdmin() : canEditModule('status'); if (!can) return '';
+  const b = (act, icon, l, x = '') => `<button class="ibtn" data-act="${act}" data-id="${esc(t.id)}" title="${l}" aria-label="${l}" ${x}>${ic(icon, 14)}</button>`;
+  return b('timeEntryAdd', 'clock', 'Ver o registrar horas') + b(t.manualStatus ? 'statusManualEdit' : 'recEdit', 'edit', 'Editar datos del requerimiento')
+    + (t.closedRec ? '' : b('clientUpdateEdit', 'eye', 'Preparar Status visible para el cliente'))
+    + (t.manualStatus ? b('statusManualDelete', 'trash', 'Eliminar registro') : !t.closedRec && isAdmin() ? b('repAI', 'spark', 'Completar situación con IA', UI.busy['ai' + t.id] ? 'disabled' : '') : '');
+}
+/* Lo que antes se editaba en «Reporte de avance». */
+function recEditModal(id) {
+  const t = statusRecordById(id); if (!t) return toast('No se encontró el ticket o requerimiento.', 'err');
+  const r = repOf(t), d = repDerived(t), zh = zdHours(t), m = UI.st.month;
+  const txt = (k, l, x = '') => `<label class="lb">${l}<input type="text" id="re_${k}" maxlength="200" value="${esc(r[k] || '')}" placeholder="${esc(d[k] || x)}"></label>`;
+  const area = (k, l) => `<label class="lb status-manual-wide">${l}<textarea id="re_${k}" rows="3" maxlength="1200" placeholder="${esc(d[k] || '')}">${esc(r[k] || '')}</textarea></label>`;
+  openModal(`<div class="status-manual-modal"><div class="row sp"><div><h2>Editar requerimiento</h2><p class="muted sm">${esc(tRef(t))} · ${esc(t.subject || '')}</p></div><button class="ibtn" data-act="closeModal" aria-label="Cerrar">${ic('x', 18)}</button></div>
+    <div class="status-manual-grid">
+      <label class="lb">Estado<select id="re_estado"><option value="">Auto · ${esc(repEstado({ ...t, rep: { ...r, estado: '' } }))}</option>${REP_STATES.map(([n]) => `<option ${r.estado === n && repEstado(t) === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+      ${txt('area', 'Área / Impacto', 'Área responsable')}${txt('resp', 'Responsable', 'Nombre del responsable')}
+      <label class="lb">Horas estimadas<input type="number" id="re_hEst" min="0" step="0.5" value="${esc(r.hEst ?? '')}" placeholder="${zh === null ? 'Por definir' : esc(zh)}"></label>
+      <label class="lb">Ajuste manual de horas · ${esc(monthName(m))}<input type="number" id="re_hours" min="0" step="0.25" value="${esc(r.hours[m] ?? '')}" placeholder="0"></label>
+      ${area('sit', 'Situación actual')}${area('next', 'Próxima acción')}
+    </div>
+    <div class="row sp" style="margin-top:14px"><span class="muted sm">Lo que dejes vacío se completa solo con los datos de Zendesk y Seguimiento.</span><button class="btn pri" data-act="recEditSave" data-id="${esc(id)}">${ic('check', 14)} Guardar</button></div></div>`);
+}
+const REC_ACT = {
+  recEdit: d => canEditModule('status') ? recEditModal(d.id) : toast('No tienes permiso para editar este requerimiento.', 'err'),
+  recEditSave: d => {
+    if (!canEditModule('status')) return toast('No tienes permiso para editar este requerimiento.', 'err');
+    const v = k => String(($('#re_' + k) || {}).value || '').trim(), num = x => x === '' || (Number.isFinite(Number(x)) && Number(x) >= 0);
+    if (!num(v('hEst')) || !num(v('hours'))) return toast('Las horas deben ser un número igual o mayor que cero.', 'err');
+    const t = statusRecordForEdit(d.id); if (!t) return;
+    const r = repOf(t), m = UI.st.month, shown = r.estado && repEstado(t) === r.estado ? r.estado : '', done = [];
+    for (const [k, l] of [['area', 'área'], ['resp', 'responsable'], ['hEst', 'horas estimadas'], ['sit', 'situación'], ['next', 'próxima acción']]) if (v(k) !== String(r[k] ?? '').trim()) { r[k] = v(k); done.push(l); }
+    if (v('estado') !== shown) { setRepEstado(t, v('estado')); done.push('estado'); }
+    if (v('hours') !== String(r.hours[m] ?? '')) { if (v('hours') === '') delete r.hours[m]; else r.hours[m] = Number(v('hours')); done.push(`ajuste de horas ${m}`); }
+    if (done.length) { auditTicket(t, 'Actualizó Status', done.join(', ')); save(900, 'status'); checkHourPackAlerts(); }
+    closeModal(); render(); toast(done.length ? 'Cambios guardados.' : 'No había cambios.');
+  }
+};
 function hoursData() {
   const s = UI.st, clients = statusClients(), cl = stClientSel(), rows = monthRecords(s.month).filter(hrFilter(cl)), byClient = hoursByClient(s.month);
   const sum = (a, k) => Math.round(a.reduce((n, x) => n + (x[k] || 0), 0) * 100) / 100, pure = s.show === 'all' && !s.src && !s.types.length;
@@ -3430,10 +3464,10 @@ function hoursView() {
   const packPill = p => !p.pack || !p.pack.bag ? '<span class="muted">Sin bolsa</span>' : `<span class="pill ${{ bad: 'p-red', warning: 'p-cliente', good: 'p-green' }[p.pack.tone] || 'p-grey'}">${esc(p.pack.label)}</span>`;
   const clientRows = per.map(p => `<tr class="click" data-act="stClient" data-c="${esc(p.c || '__none__')}"><td><b>${esc(p.c || 'Sin cliente')}</b><div class="muted xs">Abiertos: ${p.a.filter(x => !x.closed).length} · Cerrados: ${p.a.filter(x => x.closed).length}</div></td>${types.map(k => { const a = p.a.filter(x => x.type === k); return `<td class="num">${a.length ? `${hrNum(sum(a, 'used'))}<div class="muted xs">${a.length} req.</div>` : '<span class="muted">—</span>'}</td>`; }).join('')}<td class="num"><b>${hrNum(p.used)}</b></td><td class="num">${p.pack && p.pack.bag ? fmtH(p.pack.bag) : '—'}</td><td class="num">${p.pack && p.pack.bag ? `<span class="${p.pack.remaining < 0 ? 'hr-neg' : ''}">${fmtH(p.pack.remaining)}</span>` : '—'}</td><td>${packPill(p)}</td></tr>`).join('');
   const list = rows.slice().sort((a, b) => b.used - a.used || a.closed - b.closed || String(a.t.client || '').localeCompare(String(b.t.client || ''), 'es') || String(b.t.id).localeCompare(String(a.t.id), 'es', { numeric: true }));
-  const detail = list.map(({ t, used: h, cancel, est: e, type, src, closed: c, end }) => `<tr><td class="nw">${hrRef(t)}<div class="muted xs">${SRC_LABEL[src]}</div></td><td>${esc(tplVars(t).asunto || t.subject)}${one ? '' : `<div class="muted xs">${esc(t.client || 'Sin cliente')}</div>`}</td><td>${tagT(type)}</td><td><span class="pill ${c ? 'p-grey' : 'p-green'}">${cancel ? 'Cancelado' : c ? 'Cerrado' : 'Abierto'}</span>${c ? (end ? `<div class="muted xs">${esc(end.split('-').reverse().join('/'))}</div>` : '') : `<div class="muted xs">${esc(repEstado(t))}</div>`}</td><td class="num">${e === null ? '<span class="muted">Por definir</span>' : fmtH(e)}</td><td class="num"><b>${hrNum(h)}</b>${shiftNote(t, m) ? `<div class="muted xs">${esc(shiftNote(t, m))}</div>` : ''}${cancelCell(t)}</td><td class="noprint">${(t.closedRec ? isAdmin() : edit) ? `<button class="ibtn" data-act="timeEntryAdd" data-id="${esc(t.id)}" title="Ver o registrar horas" aria-label="Ver o registrar horas">${ic('clock', 14)}</button>` : ''}${edit && t.manualStatus ? `<button class="ibtn" data-act="statusManualEdit" data-id="${esc(t.id)}" title="Editar registro" aria-label="Editar registro">${ic('edit', 14)}</button>` : ''}</td></tr>`).join('');
+  const detail = list.map(({ t, used: h, cancel, est: e, type, src, closed: c, end }) => `<tr><td class="nw">${hrRef(t)}<div class="muted xs">${SRC_LABEL[src]}</div></td><td>${esc(tplVars(t).asunto || t.subject)}${one ? '' : `<div class="muted xs">${esc(t.client || 'Sin cliente')}</div>`}</td><td>${tagT(type)}</td><td><span class="pill ${c ? 'p-grey' : 'p-green'}">${cancel ? 'Cancelado' : c ? 'Cerrado' : 'Abierto'}</span>${c ? (end ? `<div class="muted xs">${esc(end.split('-').reverse().join('/'))}</div>` : '') : `<div class="muted xs">${esc(repEstado(t))}</div>`}</td><td class="num">${e === null ? '<span class="muted">Por definir</span>' : fmtH(e)}</td><td class="num"><b>${hrNum(h)}</b>${shiftNote(t, m) ? `<div class="muted xs">${esc(shiftNote(t, m))}</div>` : ''}${cancelCell(t)}</td><td class="noprint nw">${recActions(t)}</td></tr>`).join('');
   return `<div class="page wide-page hr-page">
-    <div class="section-head"><div><h1>Horas por cliente</h1><p class="lead">${esc(title)} · ${esc(mLabel)}</p></div><div class="row wrap noprint">${edit ? `<button class="btn" data-act="statusManualAdd">${ic('plus', 14)} Agregar requerimiento</button>` : ''}<button class="btn" data-act="hrCsv">${ic('down', 14)} Descargar CSV</button><button class="btn" data-act="stPrint">${ic('file', 14)} Imprimir / PDF</button></div></div>
-    ${hrTabs()}${hrFilters(clients, cl)}${hrNote(m)}
+    <div class="section-head"><div><h1>Horas por cliente</h1><p class="lead">${esc(title)} · ${esc(mLabel)}${one && cfgGet(cl).plataforma ? ' · Plataforma: ' + esc(cfgGet(cl).plataforma) : ''}</p></div><div class="row wrap noprint">${edit ? `<button class="btn" data-act="statusManualAdd">${ic('plus', 14)} Agregar requerimiento</button><button class="btn" data-act="stFill" title="Completa área, responsable, situación y próxima acción con lo que ya está registrado">${ic('check', 14)} Autocompletar</button>` : ''}<button class="btn" data-act="hrCsv">${ic('down', 14)} Descargar CSV</button><button class="btn" data-act="stPrint">${ic('file', 14)} Imprimir / PDF</button></div></div>
+    ${hrFilters(clients, cl)}${hrNote(m)}
     <div class="hr-tiles">${tile(fmtH(used), 'Horas consumidas', pure ? 'Todos los tipos' : 'Según los filtros elegidos')}${tile(bag ? fmtH(bag) : 'Sin configurar', 'Bolsa contratada', bag ? (one ? 'Definida en Ajustes' : `${bags.length} cliente(s) con bolsa`) : 'Se define en Ajustes')}${tile(bag ? fmtH(left) : '—', 'Saldo de la bolsa', bag ? (pure ? '' : 'Cuenta todas las horas, sin filtros') : '', bag && left < 0 ? 'bad' : '')}${tile(fmtH(est), 'Horas estimadas', 'De los requerimientos del mes')}${tile(rows.length, 'Requerimientos', `${open} abiertos · ${closed} cerrados`)}</div>
     ${rows.length || per.length ? '' : '<div class="empty">No hay requerimientos en este mes con estos filtros.</div>'}
     ${types.length ? `<h2>Por tipo</h2><div class="table-scroll"><table class="tb"><thead><tr><th>Tipo</th><th class="num">Abiertos</th><th class="num">Cerrados</th><th class="num">Estimadas</th><th class="num">Consumidas</th><th>Parte del total</th></tr></thead><tbody>${typeRows}</tbody></table></div>` : ''}
@@ -3443,91 +3477,14 @@ function hoursView() {
 function hrCsv() {
   const { rows } = hoursData(); if (!rows.length) return toast('No hay requerimientos para descargar.', 'err');
   const q = v => { let x = v == null ? '' : String(v); if (typeof v !== 'number' && /^[=+\-@\t\r]/.test(x)) x = "'" + x; return `"${(typeof v === 'number' ? x.replace('.', ',') : x).replace(/"/g, '""')}"`; };
-  const head = ['Cliente', 'N°', 'Requerimiento', 'Tipo', 'Origen', 'Estado', 'Fecha de cierre', 'Horas estimadas', 'Horas consumidas ' + UI.st.month, 'Motivo de cancelación'];
-  const body = rows.map(x => [x.t.client || 'Sin cliente', x.t.manualStatus ? x.t.ticketNo || '' : tRef(x.t).replace(/^#(?=\d)/, ''), x.t.subject, TYPES[x.type], SRC_LABEL[x.src], x.cancel ? 'Cancelado' : x.closed ? 'Cerrado' : 'Abierto', x.end, x.est ?? '', x.used, x.cancel ? ((x.t.rep || {}).cancel || {}).why || '' : '']);
+  const head = ['Cliente', 'N°', 'Requerimiento', 'Tipo', 'Origen', 'Estado', 'Fecha de cierre', 'Horas estimadas', 'Horas consumidas ' + UI.st.month, 'Motivo de cancelación', 'Horas de otros meses', 'Área / Impacto', 'Responsable', 'Situación actual', 'Próxima acción'];
+  const body = rows.map(x => [x.t.client || 'Sin cliente', x.t.manualStatus ? x.t.ticketNo || '' : tRef(x.t).replace(/^#(?=\d)/, ''), x.t.subject, TYPES[x.type], SRC_LABEL[x.src], x.cancel ? 'Cancelado' : x.closed ? 'Cerrado' : 'Abierto', x.end, x.est ?? '', x.used, x.cancel ? ((x.t.rep || {}).cancel || {}).why || '' : '', shiftNote(x.t, UI.st.month), ...['area', 'resp', 'sit', 'next'].map(k => (x.t.rep || {})[k] || repDerived(x.t)[k] || '')]);
   download(`horas-${UI.st.month}.csv`, '\ufeff' + [head, ...body].map(r => r.map(q).join(';')).join('\r\n'), 'text/csv');
 }
 
 function statusView() {
   zdMonthLoad(UI.st.month);
-  return UI.st.tab === 'report' ? progressView() : hoursView();
-}
-
-/* ================= REPORTE DE AVANCE ================= */
-function progressView() {
-  const s = UI.st, clients = statusClients(), { cl, list } = statusList(), m = s.month, edit = s.edit;
-  const rows = list.map(t => ({ t, r: repOf(t), d: repDerived(t), est: repEstado(t) }));
-  const counts = {}; REP_STATES.forEach(x => counts[x[0]] = 0); rows.forEach(x => counts[x.est]++);
-  const byClient = hoursByClient(m), used = cl === '*' ? [...byClient.values()].reduce((a, b) => a + b, 0) : byClient.get(cl === '__none__' ? '' : norm(cl)) || 0;
-  const estBy = {}; rows.forEach(x => { const c = x.t.client || ''; estBy[c] = (estBy[c] || 0) + (parseFloat(repHoursEst(x.t)) || 0); });
-  const estCalc = Object.values(estBy).reduce((a, b) => a + b, 0);
-  const estTotal = Object.entries(estBy).reduce((a, [c, v]) => { const o = c ? cfgGet(c).totalEst : ''; return a + (o !== '' && o != null && !isNaN(parseFloat(o)) ? parseFloat(o) : v); }, 0);   // el administrador puede fijar el total por cliente en Ajustes
-  const one = cl !== '*' && cl !== '__none__';
-  const allPackInfo = clients.map(c => hourPackInfo(c, m, byClient)).filter(x => x.bag > 0);
-  const bolsa = one ? (parseFloat(cfgGet(cl).bolsa) || 0) : clients.reduce((a, c) => a + (parseFloat(cfgGet(c).bolsa) || 0), 0);
-  const saldo = bolsa > 0 ? bolsa - used : null;
-  const aggregateTone = allPackInfo.some(x => x.state === 'exceeded' || x.state === 'limit') ? 'bad' : allPackInfo.some(x => x.state === 'near') ? 'warning' : allPackInfo.length ? 'good' : 'neutral';
-  const aggregateLabel = allPackInfo.length ? `${allPackInfo.filter(x => x.state === 'exceeded').length} excedida(s) · ${allPackInfo.filter(x => x.state === 'limit').length} en límite · ${allPackInfo.filter(x => x.state === 'near').length} próxima(s) · ${allPackInfo.filter(x => x.state === 'normal').length} normal(es)` : 'No hay bolsas configuradas';
-  const packInfo = one ? hourPackInfo(cl, m, byClient) : { bag: bolsa, used, remaining: saldo, percent: bolsa > 0 ? Math.min(100, Math.max(0, used / bolsa * 100)) : 0, state: 'aggregate', label: aggregateLabel, tone: aggregateTone };
-  const mLabel = new Date(m + '-01T00:00:00').toLocaleDateString('es-PE', { month: 'long', year: 'numeric' });
-  const title = cl === '*' ? 'Todos los clientes' : cl === '__none__' ? 'Sin cliente' : cl;
-  const fcorte = new Date(s.date + 'T00:00:00').toLocaleDateString('es-PE');
-  const plat = one ? cfgGet(cl).plataforma : '';
-  const inMonth = monthRecords(m).filter(recFilter(cl, { ...s, types: [], closed: true })), kinds = Object.keys(TYPES).filter(k => ['pry', 'evo', 'dt'].includes(k) || s.types.includes(k) || inMonth.some(x => x.type === k));
-  const chips = kinds.map(k => `<button class="chip ${s.types.includes(k) ? 'on' : ''}" data-act="stType" data-t="${k}">${TYPES[k]}</button>`).join('');
-  const states = REP_STATES.filter(([n]) => n !== 'Cancelado' || counts[n]);   // «Cancelado» solo ocupa sitio si hay alguno
-  const tiles = `<div class="st-tile"><b>${rows.length}</b><span>Requerimientos en seguimiento</span></div>` + states.map(([n, c]) => `<div class="st-tile"><b style="color:${c}">${counts[n]}</b><span><i class="st-dot" style="background:${c}"></i>${n}</span></div>`).join('');
-  const trs = rows.map(({ t, r, d, est }) => {
-    const e = repHoursEst(t), zh = zdHours(t), edit = s.edit && (!t.closedRec || isAdmin()), canState = !t.closedRec && canEdit();
-    const txt = (k, ph) => edit ? `<input type="text" data-ch="repField" data-id="${t.id}" data-k="${k}" value="${esc(r[k])}" placeholder="${esc(ph || '')}">` : esc(r[k] || d[k] || '—');
-    const area = (r.area || d.area) ;
-    const ticketCell = t.manualStatus
-      ? `<b>${t.ticketNo ? '#' + esc(t.ticketNo) : 'Manual'}</b><span class="st-manual-badge">MANUAL</span>`
-      : t.closedRec ? hrRef(t) : (canViewModule('ticket') ? `<a href="#" data-act="openTicket" data-id="${esc(t.id)}"><b>${esc(tRef(t))}</b></a>` : `<b>${esc(tRef(t))}</b>`);
-    return `<tr><td class="num">${ticketCell}<div class="muted sm">${esc((kindName(t) || t.type || '').toUpperCase())}</div></td>
-      <td>${esc(tplVars(t).asunto)}${t.updatedBy ? `<div class="muted xs">Modificado por ${esc(prettyUser(t.updatedBy))} · ${esc(ago(t.updatedAtAudit||0))}</div>` : ''}</td>
-      <td>${edit ? txt('area', d.area) : esc(area || '—')}</td>
-      <td style="white-space:nowrap">${edit || canState ? `<span class="st-dot" style="background:${repColor(est)}"></span><select class="noprint" data-ch="repField" data-id="${t.id}" data-k="estado" title="Cambiar el estado de este requerimiento"><option value="">Auto · ${esc(repEstado({ ...t, rep: { ...r, estado: '' } }))}</option>${REP_STATES.map(([n]) => `<option ${r.estado === n && est === n ? 'selected' : ''}>${n}</option>`).join('')}</select><span class="onlyprint">${esc(est)}</span>` : `<span class="st-dot" style="background:${repColor(est)}"></span>${esc(est)}`}${!t.manualStatus && allGaps(t).length ? `<div class="noprint"><span class="gap" title="${esc(allGaps(t).join(' · '))}">⚠ ${allGaps(t).length} por completar</span></div>` : ''}</td>
-      <td>${edit ? `<input type="text" data-ch="repField" data-id="${t.id}" data-k="resp" value="${esc(r.resp)}" placeholder="${esc(d.resp)}">` : respHTML(t)}</td>
-      <td class="num">${edit ? `<input type="number" step="0.5" min="0" data-ch="repField" data-id="${t.id}" data-k="hEst" value="${esc(r.hEst)}" placeholder="${zh === null ? 'Por definir' : zh}">` : (e === '' ? 'Por definir' : fmtH(e))}</td>
-      <td class="num">${edit ? `<input type="number" step="0.25" min="0" data-ch="repHours" data-id="${esc(t.id)}" value="${esc(r.hours[m] ?? '')}" placeholder="0" title="Ajuste manual adicional a los registros de tiempo"><div class="muted xs">Ajuste manual</div><b>${fmtH(ticketHoursUsed(t, m))} total</b>` : `${fmtH(ticketHoursUsed(t, m))}<div class="muted xs">${timeEntriesOf(t).filter(x => countedMonth(timeEntryMonth(x), closeShift(t)) === m).length} registro(s) de tiempo</div>`}${shiftNote(t, m) ? `<div class="muted xs">${esc(shiftNote(t, m))}</div>` : ''}${cancelCell(t)}</td>
-      <td>${edit ? `<textarea rows="3" data-ch="repField" data-id="${t.id}" data-k="sit" placeholder="${esc(d.sit)}">${esc(r.sit)}</textarea>` : esc(r.sit || d.sit || '—')}</td>
-      <td>${edit ? `<textarea rows="3" data-ch="repField" data-id="${t.id}" data-k="next" placeholder="${esc(d.next)}">${esc(r.next)}</textarea>` : esc(r.next || d.next || '—')}</td>
-      <td class="noprint">${t.closedRec ? (isAdmin() ? `<button class="ibtn" data-act="timeEntryAdd" data-id="${esc(t.id)}" title="Ver o registrar horas">${ic('clock',14)}</button>` : '') : `${canEditModule('status') ? `<button class="ibtn" data-act="timeEntryAdd" data-id="${esc(t.id)}" title="Registrar horas de trabajo">${ic('clock',14)}</button><button class="ibtn" data-act="clientUpdateEdit" data-id="${esc(t.id)}" title="Preparar Status visible para el cliente">${ic('eye',14)}</button>` : ''}${t.manualStatus
-        ? (canEditModule('status') ? `<button class="ibtn" data-act="statusManualEdit" data-id="${esc(t.id)}" title="Editar registro">${ic('edit', 14)}</button><button class="ibtn" data-act="statusManualDelete" data-id="${esc(t.id)}" title="Eliminar registro">${ic('trash', 14)}</button>` : '<span class="muted sm">Manual</span>')
-        : (isAdmin() ? `<button class="ibtn" data-act="repAI" data-id="${esc(t.id)}" title="Completar situación con IA" ${UI.busy['ai' + t.id] ? 'disabled' : ''}>${ic('spark', 15)}</button>` : '')}`}</td></tr>`;
-  }).join('');
-  const bolsaBox = one && edit && isAdmin() ? `<input type="number" step="0.25" min="0" class="st-num" data-ch="cfgField" data-c="${esc(cl)}" data-k="bolsa" value="${esc(cfgGet(cl).bolsa)}" placeholder="0">` : `<b>${bolsa > 0 ? fmtH(bolsa).replace(' h', '') : 'Sin configurar'}</b>`;
-  const hourTone = packInfo.tone === 'bad' ? 'bad' : packInfo.tone === 'warning' ? 'warning' : packInfo.tone === 'good' ? 'good' : 'neutral';
-  const hourPackBar = `<div class="hour-pack-progress"><div class="hour-pack-track"><span class="${hourTone}" style="width:${packInfo.percent || 0}%"></span></div><div class="row sp"><span class="muted xs">${fmtH(used)} consumidas</span><span class="muted xs">${bolsa > 0 ? fmtH(Math.max(0, saldo)) + ' disponibles' : 'Bolsa no configurada'}</span></div><div class="hour-pack-state ${hourTone}">${esc(packInfo.label)}</div></div>`;
-  return `<div class="page stp" style="max-width:1500px">
-    ${hrTabs()}
-    <div class="fbar noprint" style="margin-bottom:14px">
-      <select data-ch="stSel" data-k="client" style="min-width:220px">${[['*', 'Todos los clientes'], ...clients.map(c => [c, c]), ['__none__', 'Sin cliente']].map(([v, l]) => `<option value="${esc(v)}" ${v === cl ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
-      <label class="row sm">Mes <input type="month" data-ch="stSel" data-k="month" value="${esc(m)}"></label>
-      <label class="row sm">Fecha de corte <input type="date" data-ch="stSel" data-k="date" value="${esc(s.date)}"></label>
-      ${chips}<button class="btn sm" data-act="clientMeetingsGo" data-client="${esc(one ? cl : '')}" ${!one ? 'disabled' : ''}>${ic('mic',13)} Reuniones del cliente</button><label class="row sm"><input type="checkbox" data-ch="stChk" ${s.closed ? 'checked' : ''}> Incluir cerrados y finalizados</label>
-      <span style="flex:1"></span>
-      ${canEditModule('status') ? `<button class="btn" data-act="statusManualAdd">${ic('plus', 14)} Agregar ticket</button><button class="btn pri" data-act="statusSave" title="Guardar y sincronizar los cambios">${ic('check', 14)} Guardar cambios</button>` : ''}
-      <button class="btn" data-act="stEdit">${ic('edit', 14)} ${edit ? 'Vista de reporte' : 'Editar'}</button>
-      <button class="btn" data-act="stFill" title="Completa los campos vacíos con la información que ya está registrada">${ic('check', 14)} Autocompletar</button>
-      <button class="btn" data-act="stCopy">${ic('copy', 14)} Copiar tabla</button>
-      <button class="btn pri" data-act="stPrint">${ic('file', 14)} Imprimir / PDF</button></div>
-    ${hrNote(m)}${aiStrip(list.filter(t => !t.manualStatus && !t.closedRec))}
-    <div class="st-head"><div><h1>${esc(title)} – Status de requerimientos</h1>
-      ${one ? `<div class="st-sub">Plataforma: ${edit ? `<input type="text" class="st-plat" data-ch="cfgField" data-c="${esc(cl)}" data-k="plataforma" value="${esc(plat)}" placeholder="Ej: Zendesk integrada con Five9 (Llamadas)">` : esc(plat || '—')}</div>${edit && isAdmin() ? `<div class="st-sub">Logo del cliente para la vista de seguimiento: <input type="url" class="st-plat" data-ch="cfgField" data-c="${esc(cl)}" data-k="image" value="${esc(cfgGet(cl).image||'')}" placeholder="https://... (URL del logo)"></div>` : ''}` : ''}</div>
-      <div class="st-brand"><b>${esc(S.settings.provider || 'Inference Labs9')}</b></div></div>
-    <div class="st-meta"><span>${ic('cal', 15)} Fecha de corte: <b>${esc(fcorte)}</b></span><span>Cliente: <b>${esc(title)}</b></span><span>Proveedor: <b>${esc(S.settings.provider || '')}</b></span></div>
-    <div class="st-top"><div class="st-box"><h3>Resumen general</h3><div class="st-tiles"${states.length > 6 ? ' style="grid-template-columns:repeat(4,minmax(0,1fr))"' : ''}>${tiles}</div><div class="muted sm" style="margin-top:8px">Total de requerimientos: <b>${rows.length}</b></div></div>
-      <div class="st-box"><h3>Control de horas – ${esc(mLabel)}</h3><div class="st-hours">
-        <div class="st-h free"><div class="muted sm">Horas libres al mes</div>${bolsaBox}<div class="muted sm">Bolsa mensual contratada</div></div>
-        <div class="st-h used"><div class="muted sm">Horas utilizadas este mes</div><b>${fmtH(used).replace(' h', '')}</b><div class="muted sm">Total horas utilizadas</div></div>
-        <div class="st-h bal ${saldo !== null && saldo >= 0 ? 'pos' : ''}"><div class="muted sm">Horas disponibles (saldo)</div><b style="color:${saldo === null ? 'var(--muted)' : saldo >= 0 ? 'var(--green)' : 'var(--red)'}">${saldo === null ? '—' : fmtH(saldo).replace(' h', '')}</b><div class="muted sm">Saldo restante</div></div></div>
-        ${hourPackBar}<div class="muted sm" style="margin-top:8px">${ic('clock', 13)} Consumo calculado sumando los registros de tiempo y los ajustes manuales de todos los requerimientos del cliente, abiertos y cerrados. Alertas configuradas a ${one ? fmtH(packInfo.threshold) : '2 h'} del límite.</div></div></div>
-    ${(() => { const gl = list.filter(t => !t.manualStatus && !t.closedRec && allGaps(t).length); return gl.length ? `<details class="noprint gapdet" style="margin-bottom:12px"><summary><b>Por completar (${gl.length} ticket${gl.length > 1 ? 's' : ''})</b> — datos que faltan para que el reporte esté completo</summary><table class="tb"><tbody>${gl.map(t => `<tr class="click" data-act="openTicket" data-id="${t.id}"><td class="num"><b>${esc(tRef(t))}</b></td><td>${gapChips(t, 6)}</td></tr>`).join('')}</tbody></table></details>` : ''; })()}
-    <div class="st-bar">Seguimiento de requerimientos</div>
-    ${rows.length ? `<table class="st-table"><thead><tr><th>N°</th><th>Requerimiento</th><th>Área / Impacto</th><th>Estado</th><th>Responsable de actividades / Dependencia</th><th>Horas estimadas</th><th>Horas consumidas este mes</th><th>Situación actual</th><th>Próxima acción</th><th class="noprint"></th></tr></thead><tbody>${trs}</tbody></table>` : '<div class="empty">No hay requerimientos para este cliente con estos filtros.</div>'}
-    <div class="st-foot"><div class="st-legend">${states.map(([n, c]) => `<span><i class="st-dot" style="background:${c}"></i>${n}</span>`).join('')}</div><div class="st-total">Total horas estimadas de los requerimientos: <b>${fmtH(estTotal)}</b>${Math.abs(estTotal - estCalc) > 1e-9 ? ` <span class="muted sm noprint" title="Suma de las horas de los tickets mostrados">(suma de tickets: ${fmtH(estCalc)})</span>` : ''}</div></div></div>`;
+  return hoursView();
 }
 
 /* ================= STATUS CLIENTE · vista pública controlada ================= */
@@ -4324,8 +4281,8 @@ const restricted = () => !isAdmin();
 const clientOk = c => isAdmin() || (!!cmp(c) && myClients().some(a => cmp(a) === cmp(c)));
 const scopeTxt = c => c === '*' ? 'Todos los clientes' : (!Array.isArray(c) || !c.length ? 'Sin clientes asignados' : (c.length <= 2 ? c.join(', ') : `${c.length} clientes`));
 
-const VIEW_ACT = new Set(['stTab','stShow','stMonth','stClient','hrCsv','clientUpdateEdit','clientStatusSave','slackTab','slackRefresh','dfClear','noop','doLogin','logout','nav','bell','alertGo','alertsRead','openTicket','closeTab','calNav','calType','calDay','calWho','calClear','selectDash','toggleFolder','dfType','ttab','closeTab','closeModal','refresh','refreshOne','copyEl','dailyCopy','dailyCopyHTML','archCopy','archDl','stType','stCopy','stPrint','stReload','gz','viewLevel','viewEdit','pendF','tplSel','tplRegen','tplMail','testConn','askNotif','exportData','syncNow','briefClose','copyCred','owedF','owedCopy','owedCopyBy','reqExport','downloadMeetingAudio','clientMeetingsGo','toggleRail','portfolioSelectAll','portfolioClearSelection','portfolioOpenProject','reqComposer','reqComposerOpenTicket','slackChannelOpen','slackChannelClose','slackChannelFocus','slackDetailTab','slackChannelRefresh','openSlackOnlyTicket','slackOnlyRefresh','aiPanelToggle','kpiTab','kpiGanttConfig']);
-const VIEW_CH = new Set(['myTicketsSearch','dfilter','calSel','calOpt','stSel','stChk','pendOver','dailyScope','viewLevel','viewCol','viewKpi','viewHide','tplPick','tplText','extra','owedSel','clientMeetingsSel','portfolioToggleProject','portfolioSearch','portfolioViewMode','portfolioAiMode','slackSearch','slackAllSearch','slackPrivacy','clientStatusSel','globalGanttMode','kpiPeriod','kpiClient']);
+const VIEW_ACT = new Set(['stShow','stMonth','stClient','hrCsv','clientUpdateEdit','clientStatusSave','slackTab','slackRefresh','dfClear','noop','doLogin','logout','nav','bell','alertGo','alertsRead','openTicket','closeTab','calNav','calType','calDay','calWho','calClear','selectDash','toggleFolder','dfType','ttab','closeTab','closeModal','refresh','refreshOne','copyEl','dailyCopy','dailyCopyHTML','archCopy','archDl','stType','stPrint','stReload','gz','viewLevel','viewEdit','pendF','tplSel','tplRegen','tplMail','testConn','askNotif','exportData','syncNow','briefClose','copyCred','owedF','owedCopy','owedCopyBy','reqExport','downloadMeetingAudio','clientMeetingsGo','toggleRail','portfolioSelectAll','portfolioClearSelection','portfolioOpenProject','reqComposer','reqComposerOpenTicket','slackChannelOpen','slackChannelClose','slackChannelFocus','slackDetailTab','slackChannelRefresh','openSlackOnlyTicket','slackOnlyRefresh','aiPanelToggle','kpiTab','kpiGanttConfig']);
+const VIEW_CH = new Set(['myTicketsSearch','dfilter','calSel','calOpt','stSel','pendOver','dailyScope','viewLevel','viewCol','viewKpi','viewHide','tplPick','tplText','extra','owedSel','clientMeetingsSel','portfolioToggleProject','portfolioSearch','portfolioViewMode','portfolioAiMode','slackSearch','slackAllSearch','slackPrivacy','clientStatusSel','globalGanttMode','kpiPeriod','kpiClient']);
 const AI_ACT = new Set(['triageEval','transcribeSaved','aiMenu','aiRun','aiStop','analyze','techRead','repAI','owedAI','owedBatch','aiBatch','stAI','briefAI','dailyAI','tplPolish','summarize','finalAI','aiModels','portfolioAI']);
 function roGuard(kind, name, el) {
   // El inicio de sesión debe poder ejecutarse antes de que exista una sesión o permisos de módulos.
@@ -5486,7 +5443,6 @@ const ACT = {
     cfgOf(client);
     UI.st.client = client;
     UI.st.types = [];
-    if (REP_CLOSED.includes(r.estado)) UI.st.closed = true;
     UI.st.show = 'all'; UI.st.src = '';
     closeModal();
     save(1200);
@@ -5504,35 +5460,16 @@ const ACT = {
     S.log=(S.log||[]).concat({id:uid(),at:Date.now(),by:meName(),client:t.client,txt:`Eliminó registro manual de Status · ${t.subject} · ${t.id}`}).slice(-200);
     save(1200); render(); toast('Registro manual eliminado.');
   },
-  statusSave: async () => {
-    flushSave();
-    if (!configured() || !canSyncShared() || (C.health && C.health.kv === false)) {
-      return toast('Cambios guardados en este navegador. El Worker no tiene almacenamiento compartido disponible.', 'err');
-    }
-    if (SH.busy) return toast('Hay una sincronización en curso. Vuelve a guardar en unos segundos.', 'err');
-    await syncShared(true, 'status');
-  },
-  stTab: d => { UI.st.tab = d.t; UI.st.edit = false; render(); },
   stShow: d => { UI.st.show = d.k; render(); },
   stMonth: d => { UI.st.month = ymAdd(UI.st.month, +d.n); render(); },
   stClient: d => { UI.st.client = d.c; render(); },
   hrCsv: () => hrCsv(),
   stReload: () => { zdMonthLoad(UI.st.month, true); checkZdStatus().then(softRender); render(); },
-  stEdit: () => { UI.st.edit = !UI.st.edit; render(); },
-  stPrint: () => { UI.st.edit = false; render(); setTimeout(() => window.print(), 150); },
+  stPrint: () => { setTimeout(() => window.print(), 150); },
   stFill: async () => {
     const { list } = statusList(); let n = 0;
     for (const t of list) { if (t.closedRec) continue; const r = repOf(t), d = repDerived(t); let changed=false; if (!r.sit && d.sit) { r.sit = d.sit; n++; changed=true; } if (!r.next && d.next) { r.next = d.next; n++; changed=true; } if (!r.area && d.area) { r.area = d.area; n++; changed=true; } if (!r.resp && d.resp) { r.resp = d.resp; n++; changed=true; } if(changed) auditTicket(t,'Autocompletó campos del Status','Se completaron datos a partir del seguimiento y Zendesk'); }
     save(1200); render(); toast(n ? `${n} campo(s) completados con lo que ya hay en Seguimiento y Zendesk` : 'No había nada que completar');
-  },
-  stCopy: async () => {
-    const { cl, list } = statusList(), m = UI.st.month;
-    const rows = list.map(t => { const r = repOf(t), d = repDerived(t), e = repHoursEst(t); return [t.ticketNo || (t.manualStatus ? 'Manual' : t.id), tplVars(t).asunto, r.area || d.area, repEstado(t), r.resp || d.resp, e === '' ? 'Por definir' : fmtH(e), fmtH(ticketHoursUsed(t, m)), r.sit || d.sit, r.next || d.next]; });
-    const th = ['N°', 'Requerimiento', 'Área / Impacto', 'Estado', 'Responsable / Dependencia', 'Horas estimadas', 'Horas utilizadas este mes', 'Situación actual', 'Próxima acción'];
-    const html = `<table border="1" cellpadding="4" style="border-collapse:collapse;font-family:Arial;font-size:12px"><tr>${th.map(x => `<th>${x}</th>`).join('')}</tr>${rows.map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</table>`;
-    const txt = [th.join('\t'), ...rows.map(r => r.join('\t'))].join('\n');
-    try { await navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob([html], { type: 'text/html' }), 'text/plain': new Blob([txt], { type: 'text/plain' }) })]); toast('Tabla copiada'); }
-    catch { copy(txt); }
   },
   repAI: async d => {
     const t = T_(d.id); UI.busy['ai' + t.id] = true; render();
@@ -5568,7 +5505,7 @@ const ACT = {
 Object.assign(ACT, {
   myTicketsClearFilters: () => { UI.myTickets.q = ''; UI.myTickets.origin = 'all'; UI.myTickets.status = 'all'; UI.myTickets.client = 'all'; render(); },
 });
-Object.assign(ACT, CANCEL_ACT, {
+Object.assign(ACT, CANCEL_ACT, REC_ACT, {
   timeEntryAdd: d => timeEntryModal(d.id),
   timeEntrySave: d => {
     if (!canEditModule('status')) return toast('No tienes permiso para registrar horas.', 'err');
@@ -5693,21 +5630,6 @@ const CH = {
     try { await api('/users', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user: el.dataset.u, role: el.value }) }); await loadUsers(); toast('Rol actualizado'); }
     catch (e) { toast(e.message, 'err'); await loadUsers(); }
   },
-  repField: el => {
-    const t = statusRecordForEdit(el.dataset.id); if (!t) return;
-    const r = repOf(t); r[el.dataset.k] = el.value;
-    if (el.dataset.k === 'estado') setRepEstado(t, el.value);
-    auditTicket(t, 'Actualizó Status', `${el.dataset.k}: ${String(el.value).slice(0,120)}`);
-    save(1200); softRender();
-  },
-  repHours: el => {
-    const t = statusRecordForEdit(el.dataset.id); if (!t) return;
-    const r = repOf(t);
-    if (el.value === '') delete r.hours[UI.st.month];
-    else r.hours[UI.st.month] = Math.max(0, parseFloat(el.value) || 0);
-    auditTicket(t, 'Actualizó ajuste manual de horas del Status', `${UI.st.month}: ${el.value || 0} h`);
-    save(900); checkHourPackAlerts(); softRender();
-  },
   cfgField: el => {
     if (['totalEst','bolsa','alertAt','image'].includes(el.dataset.k) && !isAdmin()) return toast('Solo el administrador puede cambiar la bolsa, sus umbrales y la imagen del Status cliente.', 'err');
     const key = el.dataset.k, raw = String(el.value || '').trim();
@@ -5717,7 +5639,6 @@ const CH = {
     S.log=(S.log||[]).concat({id:uid(),at:Date.now(),by:meName(),client:el.dataset.c,txt:`Actualizó configuración de cliente · ${key}: ${raw}`}).slice(-200);
     save(900); checkHourPackAlerts(); softRender();
   },
-  stChk: el => { UI.st.closed = el.checked; render(); },
   stSel: el => { if (el.dataset.k === 'month' && !/^\d{4}-\d{2}$/.test(el.value)) return render(); UI.st[el.dataset.k] = el.value; render(); },
   planDone: el => { const t=T_(el.dataset.id),src=el.dataset.src||'plan',id=String(el.dataset.gid||el.dataset.pid||'');if(!t)return;let p;if(src==='plan')p=(t.plan||[]).find(x=>String(x.id)===id);else if(src==='paso')p=(t.steps||[]).find(x=>String(x.id)===id);else{t.ganttOverrides=t.ganttOverrides||{};p=t.ganttOverrides[id]||(t.ganttOverrides[id]={});}if(!p)return;p.done=el.checked;p.status=el.checked?'Completado':'En curso';if(src==='paso')p.done=el.checked;p.doneAt=el.checked?Date.now():0;p.doneBy=el.checked?meName():'';p.updatedBy=meName();p.updatedAt=Date.now();auditTicket(t,el.checked?'Completó actividad del Gantt':'Reabrió actividad del Gantt',p.text||id);save();render(); },
   planField: el => {
