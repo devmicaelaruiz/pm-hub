@@ -1,8 +1,4 @@
 'use strict';
-/* =====================================================================
-   PM Hub — app.js
-   Web estática (GitHub Pages) + proxy Cloudflare Worker (Zendesk, Slack, IA)
-   ===================================================================== */
 
 const VERSION = 'v6.7.0';
 const DEFAULT_WORKER_URL = String((window.PM_HUB_CONFIG && window.PM_HUB_CONFIG.workerUrl) || '').trim().replace(/\/+$/, '');
