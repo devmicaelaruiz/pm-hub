@@ -1,5 +1,5 @@
 'use strict';
-const VERSION = 'v6.8.0';
+const VERSION = 'v6.8.2';
 const DEFAULT_WORKER_URL = String((window.PM_HUB_CONFIG && window.PM_HUB_CONFIG.workerUrl) || '').trim().replace(/\/+$/, '');
 
 /* ---------- utilidades ---------- */
@@ -7,7 +7,8 @@ const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = () => Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-3);
-const HITOS = [['alcance', 'Documento de alcance'], ['qaInterna', 'Pruebas QA internas'], ['qaCliente', 'Pruebas QA cliente'], ['qaGeneral', 'Pruebas QA general'], ['produccion', 'Pase a producción']];
+const HITOS = [['alcance', 'Documento de alcance'], ['qaInterna', 'Pruebas QA'], ['produccion', 'Pase a producción']];
+const HITOS_OLD = ['qaCliente', 'qaGeneral'];
 const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 const pad = n => String(n).padStart(2, '0');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -2108,76 +2109,131 @@ function globalGanttView(scope = 'all', targetUser = '') {
 /* ---------- KPIs por hito ----------
    El hito se reconoce por su nombre, venga de un campo de fecha de Zendesk, del plan del ticket o del Gantt general. */
 const isHitoMetric = m => String(m || '').startsWith('hito:');
-function hitoKpis(make) {
-  const f = 'Hitos terminados en o antes de su fecha comprometida / hitos con fecha en el periodo que ya terminaron o vencieron × 100';
-  return HITOS.map(([k, n]) => make('hito-' + k, n + ' en plazo', 'gantt', 'hito:' + k, '%', 90, 'min', 'Mensual', 'Project Manager', '6.2 · 9.1', k === 'qaGeneral' ? f + '. Reúne todas las pruebas QA: internas, de cliente y las que no indican cuál son' : f, 'Hitos'));
+function hitoSlug(x) { return norm(x || '').replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(w => !['de', 'del', 'la', 'el', 'los', 'las'].includes(w)).join('-'); }
+/* Los hitos medidos son las fases de la plantilla del Gantt. Alcance, QA y producción reúnen además sus otros nombres. */
+function hitoDefs(tpl) {
+  const out = new Map();
+  for (const x of (tpl && tpl.items) || []) {
+    const k = hitoKey(x.text) || hitoSlug(x.text), f = HITOS.find(h => h[0] === k); if (!k || HITOS_OLD.includes(k) || out.has(k)) continue;
+    out.set(k, f ? f[1] : String(x.text).trim());
+  }
+  HITOS.forEach(([k, n]) => { if (!out.has(k)) out.set(k, n); });
+  return [...out];
+}
+function hitoKpis(make, tpl) {
+  const f = 'Hitos terminados en o antes de su fecha comprometida / hitos con fecha en el periodo que ya terminaron o vencieron × 100. No cuentan los cancelados ni los que están por verse';
+  return hitoDefs(tpl).map(([k, n]) => make('hito-' + k, n + ' en plazo', 'gantt', 'hito:' + k, '%', 90, 'min', 'Mensual', 'Project Manager', '6.2 · 9.1', f, 'Hitos'));
+}
+/* Lo que decide el administrador (marcas de los hitos y pestañas visibles) va en una fila oculta del catálogo: el Worker solo deja escribirla a él. */
+const KPI_CONF = '_vista';
+const kpiConf = () => (S.kpiCatalog || []).find(x => x.id === KPI_CONF) || {};
+function kpiConfEdit() {
+  let c = S.kpiCatalog.find(x => x.id === KPI_CONF);
+  if (!c) S.kpiCatalog.push(c = { id: KPI_CONF, name: 'Vista de KPIs', source: 'config', metric: '', unit: '', target: null, active: false, archived: true, marks: {} });
+  c.marks = c.marks || {}; return c;
 }
 function hitoKey(title) {
   const x = norm(title || '');
   if (/\balcance\b/.test(x) && /document|fecha|aprob|firma|entrega|definicion|acta|^alcance\b/.test(x)) return 'alcance';
   if (/\b(pase|paso|salida|despliegue|puesta|publicacion|subida)\b.*\bproduccion\b|^produccion\b|\bgo ?live\b/.test(x)) return 'produccion';
-  if (/unitari/.test(x) || !/\bqa\b|\buat\b|\bpruebas?\b/.test(x)) return '';
+  if (/\b(pruebas?|test)\b.*unitari/.test(x)) return 'qaInterna';
+  if (!/\bqa\b|\buat\b|\bpruebas?\b/.test(x)) return '';
   if (/client|\buat\b|usuario|aceptacion/.test(x)) return 'qaCliente';
   if (/intern/.test(x)) return 'qaInterna';
-  return /\bqa\b|general|integral|funcional/.test(x) ? 'qaGeneral' : '';
+  return /\bqa\b|general|integral|funcional/.test(x) ? 'qaInterna' : '';
 }
-/* Hitos de todos los tickets con su resultado. No entran los pasos sueltos de Seguimiento ni los tickets cancelados. */
+/* Hitos de todos los tickets con su resultado. No entran los pasos sueltos de Seguimiento. Los cancelados aparecen, pero no cuentan. */
+let hitoMemo = null;   // vale solo mientras se dibuja la pantalla
 function hitoItems() {
+  if (hitoMemo) return hitoMemo;
+  const defs = hitoDefs(S.planTemplate).map(x => x[0]).sort((a, b) => b.length - a.length), marks = kpiConf().marks || {};
+  const keyOf = title => { const k = hitoKey(title); if (k) return k; const g = hitoSlug(title); return defs.find(d => g === d || g.startsWith(d + '-')) || ''; };
   const gone = new Set((S.kpiItems || []).filter(x => x.kind === '_ticket' && x.cancel).map(x => String(x.ticketId))), today = isoDay(new Date()), groups = new Map();
   const own = new Map((S.statusManual || []).map(t => [String(t.id), t]));
   for (const x of kpiGanttItems()) {
-    const key = x.src === 'paso' ? '' : hitoKey(x.title); if (!key) continue;
-    const kept = x.sourceLabel === 'Ticket cerrado', tid = String(x.recordId || x.ticketId || ''), t = S.tickets[tid] || own.get(tid); if (kept ? gone.has(tid) : t && cancelOf(t)) continue;
-    const zd = x.src === 'zendesk' || String(x.id).includes('zd:'), done = !!(x.done || x.status === 'Completado'), end = String(x.end || '').slice(0, 10), g = `${x.global ? 'global:' + x.id : x.recordId}|${key}`;
+    const key = x.src === 'paso' ? '' : keyOf(x.title); if (!key) continue;
+    const kept = x.sourceLabel === 'Ticket cerrado', tid = String(x.recordId || x.ticketId || ''), t = S.tickets[tid] || own.get(tid); const mk = kept ? String(x.id) : `${x.global ? 'global' : x.recordId}::${x.id}`, mark = marks[mk] || {}, dead = !!(kept ? gone.has(tid) : t && cancelOf(t));
+    const zd = x.src === 'zendesk' || String(x.id).includes('zd:'), fixed = kept && mark.doneAt !== undefined, doneAt = fixed ? mark.doneAt : x.doneAt || 0, done = fixed ? !!doneAt : !!(x.done || x.status === 'Completado'), end = String(x.end || '').slice(0, 10), g = `${x.global ? 'global:' + x.id : x.recordId}|${key}${/unitari/.test(norm(x.title)) ? ':u' : ''}`;
     // Zendesk solo guarda la fecha prevista: si nadie confirmó el término no se da por cumplido ni por incumplido.
-    const state = done ? (!x.doneAt || !end ? 'Por confirmar' : isoDay(new Date(x.doneAt)) <= end ? 'En plazo' : 'Fuera de plazo') : !end ? 'Sin fecha' : end >= today && !kept ? 'Pendiente' : zd || kept || (t && !zdOpen(t)) ? 'Por confirmar' : 'Vencido';
-    if (!groups.has(g)) groups.set(g, []); groups.get(g).push({ ...x, key, end, state, isDone: done, zd, kept });
+    const state = dead ? 'Cancelado' : mark.off || (done ? (!doneAt || !end ? 'Por confirmar' : isoDay(new Date(doneAt)) <= end ? 'En plazo' : 'Fuera de plazo') : !end ? 'Sin fecha' : end >= today && !kept ? 'Pendiente' : zd || kept || (t && !zdOpen(t)) ? 'Por confirmar' : 'Vencido');
+    if (!groups.has(g)) groups.set(g, []); groups.get(g).push({ ...x, key, end, state, doneAt, isDone: done, zd, kept, mk, off: mark.off || '', dead });
   }
   // El mismo hito puede estar en Zendesk y en el plan: vale el del plan si el de Zendesk no se confirmó.
-  return [...groups.values()].flatMap(a => a.length > 1 && a.some(x => !x.zd || x.isDone) ? a.filter(x => !x.zd || x.isDone) : a);
+  hitoMemo = [...groups.values()].flatMap(a => a.length > 1 && a.some(x => !x.zd || x.isDone) ? a.filter(x => !x.zd || x.isDone || x.off) : a);
+  queueMicrotask(() => { hitoMemo = null; });
+  return hitoMemo;
 }
 const hitoScope = (metric, period, client) => { const k = metric.slice(5); return hitoItems().filter(x => (k === 'qaGeneral' ? x.key.startsWith('qa') : x.key === k) && (!client || client === '*' || cmp(x.client) === cmp(client)) && (!period || x.end.slice(0, 7) === period)); };
 function hitoValue(kpi, period, client) {
   const a = hitoScope(kpi.metric, period, client), n = s => a.filter(x => x.state === s).length, ok = n('En plazo'), late = n('Fuera de plazo'), over = n('Vencido'), all = ok + late + over;
-  const extra = [[late, 'fuera de plazo'], [over, 'vencido(s)'], [n('Pendiente'), 'pendiente(s)'], [n('Por confirmar'), 'por confirmar']].filter(x => x[0]).map(x => x.join(' '));
-  return { value: all ? Math.round(ok * 1000 / all) / 10 : null, detail: a.length ? [`${ok} de ${all} en plazo`, ...extra].join(' · ') : 'Sin hitos con fecha en el periodo', unit: kpi.unit };
+  const say = l => l.filter(x => x[0]).map(x => x.join(' ')), out = say([[n('Cancelado'), 'cancelado(s)'], [n('Por verse'), 'por verse'], [n('Pendiente'), 'pendiente(s)'], [n('Por confirmar'), 'por confirmar']]);
+  return { value: all ? Math.round(ok * 1000 / all) / 10 : null, detail: a.length ? [`${ok} de ${all} en plazo`, ...say([[late, 'fuera de plazo'], [over, 'vencido(s)']])].join(' · ') + (out.length ? `. No cuentan: ${out.join(' · ')}` : '') : 'Sin hitos con fecha en el periodo', unit: kpi.unit };
 }
 const hitoNote = x => `Comprometido: ${x.end ? x.end.split('-').reverse().join('/') : 'sin fecha'}${x.isDone && x.doneAt ? ` · Terminado: ${isoDay(new Date(x.doneAt)).split('-').reverse().join('/')}` : ''}`;
 const HITO_PILL = { 'En plazo': 'p-green', 'Fuera de plazo': 'p-red', Vencido: 'p-red', 'Por confirmar': 'p-cliente' };
+const hitoCounts = x => ['En plazo', 'Fuera de plazo', 'Vencido'].includes(x.state);
 /* Agrega los KPIs por hito a los equipos que ya tenían su catálogo guardado. Si alguien los archivó, no vuelven. */
 function ensureHitoKpis() {
-  if (!isAdmin()) return;
-  const add = defaultKpiCatalog().filter(k => isHitoMetric(k.metric) && !S.kpiCatalog.some(x => x.id === k.id)); if (!add.length) return;
-  S.kpiCatalog = S.kpiCatalog.concat(add); setTimeout(() => save(500), 0);
+  if (!isAdmin() || !SH.rev) return;   // antes de la primera sincronización no se sabe qué hay guardado
+  const add = defaultKpiCatalog(S.planTemplate || undefined).filter(k => isHitoMetric(k.metric) && !S.kpiCatalog.some(x => x.id === k.id)), first = !(kpiConf().v >= 3); if (!add.length && !first) return;
+  S.kpiCatalog = S.kpiCatalog.concat(add);
+  if (first) { S.kpiCatalog.forEach(k => { const m = String(k.metric || ''); if (!isHitoMetric(m)) return;
+    if (m === 'hito:pruebas-unitarias' || (HITOS_OLD.includes(m.slice(5)) && !(kpiConf().v >= 2))) { k.archived = true; k.active = false; }
+    if (m === 'hito:qaInterna' && k.name === 'Pruebas QA internas en plazo') k.name = 'Pruebas QA en plazo';
+  }); kpiConfEdit().v = 3; }
+  setTimeout(() => save(500), 0);
 }
-/* Un renglón por ticket con sus hitos; entran los que tienen alguno con fecha en el mes. */
-function hitoTable(period, client) {
-  const rows = new Map(), month = new Set();
-  for (const x of hitoItems()) {
-    if (client && client !== '*' && cmp(x.client) !== cmp(client)) continue;
-    const id = x.global ? 'global:' + (x.ticketId || x.project + '|' + x.client) : String(x.recordId); if (!rows.has(id)) rows.set(id, []); rows.get(id).push(x); if (x.end.slice(0, 7) === period) month.add(id);
-  }
-  const cell = x => { const body = `<span class="pill ${HITO_PILL[x.state] || 'p-grey'}">${x.state}</span>`; return `<div>${!x.kept && isAdmin() ? editBtn(x.global ? 'global' : x.recordId, x.id, body, 'Confirmar o cambiar la fecha') : x.kept && isAdmin() ? `<button class="cell-edit" data-act="hitoDone" data-id="${esc(x.id)}" title="Confirmar la fecha real">${body}${ic('edit', 11)}</button>` : body}<div class="muted xs">${esc(hitoNote(x))}</div></div>`; };
-  const list = [...rows].filter(([id]) => month.has(id)).map(([, a]) => a).sort((a, b) => String(a[0].client).localeCompare(String(b[0].client), 'es') || String(a[0].project).localeCompare(String(b[0].project), 'es'));
-  const wait = list.flat().filter(x => x.state === 'Por confirmar').length;
-  return `<h2 style="font-size:16px;margin:24px 0 8px">Hitos por ticket</h2>${wait && isAdmin() ? `<div class="notice-manual-ai">${wait} hito(s) ya pasaron su fecha y nadie confirmó si terminaron. No suman al porcentaje hasta que los abras y pongas la fecha real de término.</div>` : ''}
-    ${list.length ? `<div class="table-scroll"><table class="tb"><thead><tr><th>Ticket</th><th>Cliente</th>${HITOS.map(([, n]) => `<th>${n}</th>`).join('')}</tr></thead><tbody>${list.map(a => { const f = a[0], t = S.tickets[String(f.recordId || f.ticketId || '')]; return `<tr><td>${t ? `<a href="#" data-act="openTicket" data-id="${esc(t.id)}"><b>${esc(tRef(t))}</b></a>` : f.kept ? `<b>#${esc(f.recordId)}</b>` : ''}<div>${esc(f.project || '')}</div></td><td>${esc(f.client || '—')}</td>${HITOS.map(([k]) => `<td>${a.filter(x => x.key === k).map(cell).join('') || '<span class="muted">—</span>'}</td>`).join('')}</tr>`; }).join('')}</tbody></table></div>`
-    : '<div class="empty">No hay hitos con fecha en este mes. Se toman solos si el plan del ticket o los campos de fecha de Zendesk los nombran, por ejemplo «Documento de alcance», «Pruebas QA internas», «Pruebas QA cliente» o «Pase a producción».</div>'}`;
+/* KPIs por hito que se muestran: los de la plantilla vigente, en su orden, y los que alguien restauró. */
+function hitoKpiList() {
+  const order = hitoDefs(S.planTemplate).map(x => 'hito:' + x[0]), old = HITOS_OLD.map(x => 'hito:' + x), pos = k => order.indexOf(k.metric);
+  return (S.kpiCatalog || []).filter(k => k.active !== false && !k.archived && (pos(k) >= 0 || old.includes(k.metric))).sort((a, b) => (pos(a) < 0 ? 99 : pos(a)) - (pos(b) < 0 ? 99 : pos(b)));
+}
+/* A la izquierda lo que entra en el porcentaje; al costado lo que no cuenta, sin borrarlo. */
+function hitoTable(period, client, list) {
+  const defs = [...hitoDefs(S.planTemplate), ...(list.some(k => k.metric === 'hito:qaCliente' || k.metric === 'hito:qaGeneral') ? [['qaCliente', 'Pruebas QA cliente']] : [])], keys = defs.map(x => x[0]), pick = keys.includes(UI.kpiHito) ? UI.kpiHito : '', name = Object.fromEntries(defs);
+  const all = hitoItems().filter(x => x.end.slice(0, 7) === period && (!client || client === '*' || cmp(x.client) === cmp(client)) && keys.includes(x.key) && (!pick || x.key === pick)).sort((a, b) => keys.indexOf(a.key) - keys.indexOf(b.key) || String(a.client).localeCompare(String(b.client), 'es') || a.end.localeCompare(b.end));
+  const row = x => {
+    const t = S.tickets[String(x.recordId || x.ticketId || '')], pill = `<span class="pill ${HITO_PILL[x.state] || 'p-grey'}">${x.state}</span>`;
+    const state = !isAdmin() || x.dead ? pill : x.kept ? `<button class="cell-edit" data-act="hitoDone" data-id="${esc(x.id)}" title="Poner la fecha real">${pill}${ic('edit', 11)}</button>` : editBtn(x.global ? 'global' : x.recordId, x.id, pill, 'Cambiar la fecha');
+    return `<tr><td><b>${esc(name[x.key])}</b>${x.key === 'qaInterna' && hitoSlug(x.title) !== 'pruebas-qa' ? `<div class="muted xs">${esc(x.title)}</div>` : ''}<div class="sm">${t ? `<a href="#" data-act="openTicket" data-id="${esc(t.id)}">${esc(tRef(t))}</a> · ` : x.kept ? `#${esc(x.recordId)} · ` : ''}${esc(x.project || '')}</div><div class="muted xs">${esc(x.client || 'Sin cliente')}</div></td><td>${state}<div class="muted xs">${esc(hitoNote(x)).replace(" · ","<br>")}</div></td>${isAdmin() ? `<td>${x.dead ? '<span class="muted xs">Ticket cancelado</span>' : `<select class="mini" data-ch="hitoOff" data-id="${esc(x.mk)}" style="min-width:0;width:104px" aria-label="Cómo cuenta este hito">${[['', 'Cuenta'], ['Por verse', 'Por verse'], ['Cancelado', 'Cancelado']].map(([v, l]) => `<option value="${v}" ${x.off === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`}</td>` : ''}</tr>`;
+  };
+  const box = (title, sub, a, none) => `<div class="card" style="min-width:0"><h3>${title} (${a.length})</h3><p class="muted sm">${sub}</p>${a.length ? `<div class="table-scroll"><table class="tb" style="min-width:0;white-space:normal"><thead><tr><th>Hito y ticket</th><th>Resultado</th>${isAdmin() ? '<th>¿Cuenta?</th>' : ''}</tr></thead><tbody>${a.map(row).join('')}</tbody></table></div>` : `<div class="empty">${none}</div>`}</div>`;
+  return `<div class="row sp wrap" style="margin:24px 0 8px"><h2 style="font-size:16px">Hitos del mes</h2><label class="row sm">Hito <select data-ch="kpiHito"><option value="">Todos</option>${defs.map(([k, n]) => `<option value="${esc(k)}" ${k === pick ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label></div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:14px;align-items:start">${box('Cuentan', 'Terminados o vencidos en el mes.', all.filter(hitoCounts), 'Ningún hito cuenta en este mes.')}${box('No cuentan', 'Cancelados, por verse, pendientes y por confirmar.', all.filter(x => !hitoCounts(x)), 'Nada fuera del cálculo.')}</div>`;
+}
+const KPI_TABS = [['tickets', 'KPIs de tickets'], ['hitos', 'KPIs por hito'], ['history', 'Cierres mensuales'], ['dashboard', 'Gantt y SGSI'], ['catalog', 'Catálogo de indicadores'], ['gantt', 'Mediciones del Gantt']];
+const kpiTabsShown = () => { const on = kpiConf().tabs; return isAdmin() || !Array.isArray(on) || !on.length ? KPI_TABS : KPI_TABS.filter(x => on.includes(x[0])); };
+const kpiTabNow = () => { const l = kpiTabsShown().map(x => x[0]); return l.includes(UI.kpiTab) ? UI.kpiTab : l[0]; };
+function kpiTabsModal() {
+  if (!isAdmin()) return; const on = kpiConf().tabs;
+  openModal(`<div class="row sp"><div><h2>Pestañas que ven los demás</h2><p class="muted sm">Vale para todos los usuarios con acceso a KPIs. Tú siempre ves todas.</p></div><button class="btn" data-act="closeModal">Cerrar</button></div>
+    <div class="vgrid">${KPI_TABS.map(([k, n]) => `<label class="row"><input type="checkbox" class="kt_tab" value="${k}" ${!Array.isArray(on) || !on.length || on.includes(k) ? 'checked' : ''}> ${n}</label>`).join('')}</div>
+    <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn pri" data-act="kpiTabsSave">Guardar</button></div>`);
+}
+function kpiTabsSave() {
+  if (!isAdmin()) return; const on = [...document.querySelectorAll('.kt_tab:checked')].map(x => x.value); if (!on.length) return toast('Deja al menos una pestaña visible.', 'err');
+  kpiConfEdit().tabs = on; auditAdmin('Cambió pestañas de KPIs', KPI_TABS.filter(x => on.includes(x[0])).map(x => x[1]).join(', ')); save(400); closeModal(); render(); toast('Pestañas guardadas.');
+}
+function hitoOff(mk, v) {
+  if (!isAdmin()) return; const x = hitoItems().find(i => i.mk === mk), m = kpiConfEdit().marks, r = { ...(m[mk] || {}) };
+  if (v) Object.assign(r, { off: v, by: meName(), at: Date.now() }); else { delete r.off; delete r.by; delete r.at; }
+  if (Object.keys(r).length) m[mk] = r; else delete m[mk];
+  auditAdmin('Cambió si cuenta un hito', `${x ? `${x.project || ''} · ${x.title}` : mk} · ${v || 'Cuenta'}`); hitoMemo = null; save(400); render(); toast(v ? `Marcado «${v}»: ya no cuenta.` : 'El hito vuelve a contar.');
 }
 /* Los tickets cerrados ya no se editan, pero sí se puede confirmar cuándo terminó cada hito. */
 function hitoDoneModal(id) {
-  const x = (S.kpiItems || []).find(r => r.id === id); if (!x || !isAdmin()) return;
+  const x = hitoItems().find(r => r.kept && r.mk === id); if (!x || !isAdmin()) return;
   openModal(`<div class="row sp"><div><h2>Confirmar hito</h2><p class="muted sm">#${esc(x.ticketId)} · ${esc(x.title)} · comprometido ${esc(x.end ? x.end.split('-').reverse().join('/') : 'sin fecha')}</p></div><button class="btn" data-act="closeModal">Cerrar</button></div>
-    <label class="lb">Fecha real de término<input type="date" id="hd_date" max="${esc(isoDay(new Date()))}" value="${esc(x.done && x.doneAt ? isoDay(new Date(x.doneAt)) : '')}"></label><p class="muted sm">Si la dejas vacía, el hito queda por confirmar.</p>
+    <label class="lb">Fecha real de término<input type="date" id="hd_date" max="${esc(isoDay(new Date()))}" value="${esc(x.isDone && x.doneAt ? isoDay(new Date(x.doneAt)) : '')}"></label><p class="muted sm">Si la dejas vacía, el hito queda por confirmar.</p>
     <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn pri" data-act="hitoDoneSave" data-id="${esc(id)}">Guardar</button></div>`);
 }
 function hitoDoneSave(id) {
   const x = (S.kpiItems || []).find(r => r.id === id), d = String(($('#hd_date') || {}).value || ''); if (!x || !isAdmin()) return;
   if (d > isoDay(new Date())) return toast('La fecha real de término no puede ser futura.', 'err');
-  Object.assign(x, { done: !!d, doneAt: d ? new Date(d + 'T12:00:00').getTime() : 0, status: d ? 'Completado' : '' });
+  const m = kpiConfEdit().marks; m[id] = { ...(m[id] || {}), doneAt: d ? new Date(d + 'T12:00:00').getTime() : 0 }; hitoMemo = null;
   auditAdmin('Confirmó hito', `#${x.ticketId} · ${x.title} · ${d || 'sin fecha'}`); save(400); closeModal(); render(); toast('Cambio guardado.');
 }
-function defaultKpiCatalog() {
+function defaultKpiCatalog(tpl = defaultPlanTemplate()) {
   const make=(id,name,source,metric,unit,target,direction,frequency,owner,iso,formula,group='Planificación')=>({id,name,source,metric,unit,target,direction,frequency,owner,iso,formula,group,active:true,createdAt:0,createdBy:'Sistema'});
   return [
     make('gantt-completion','Avance global de actividades','gantt','completion','%',90,'min','Semanal','Project Manager','6.2 · 9.1','Actividades completadas / actividades registradas × 100'),
@@ -2186,7 +2242,7 @@ function defaultKpiCatalog() {
     make('gantt-unassigned','Actividades sin responsable','gantt','unassigned','actividades',0,'max','Semanal','Project Manager','6.2 · 9.1','Cantidad de actividades activas sin responsable asignado'),
     make('gantt-coverage','Cobertura de planificación','gantt','coverage','%',95,'min','Mensual','Project Manager','6.2 · 9.1','Actividades con inicio y cierre definidos / actividades totales × 100'),
     make('gantt-milestones','Cumplimiento de hitos','gantt','milestones','%',90,'min','Mensual','Project Manager','6.2 · 9.1','Hitos completados / hitos registrados × 100'),
-    ...hitoKpis(make),
+    ...hitoKpis(make, tpl),
     make('iso-risk-actions','Tratamiento de riesgos en plazo','manual','manual','%',90,'min','Mensual','Responsable de riesgos','6.1.3 · 8.3 · 9.1','Acciones de tratamiento cerradas dentro del plazo / acciones de tratamiento vencidas en el periodo × 100','SGSI'),
     make('iso-vuln-sla','Vulnerabilidades críticas atendidas dentro del SLA','manual','manual','%',95,'min','Mensual','Seguridad de la información','A.8.8 · 9.1','Vulnerabilidades críticas y altas corregidas dentro del SLA / vulnerabilidades críticas y altas cuyo plazo venció en el periodo × 100','SGSI'),
     make('iso-access-review','Revisión de derechos de acceso completada','manual','manual','%',100,'min','Trimestral','Dueños de activos / TI','A.5.18 · 9.1','Revisiones de acceso ejecutadas / revisiones programadas × 100','SGSI'),
@@ -2249,7 +2305,7 @@ function kpiMeasureModal(id) {
 function kpiEditModal(id='') {
   if(!isAdmin())return;
   const old=(S.kpiCatalog||[]).find(x=>x.id===id)||{name:'',source:'manual',metric:'manual',unit:'%',target:90,direction:'min',frequency:'Mensual',owner:'Responsable del indicador',iso:'6.2 · 9.1',formula:'',group:'SGSI'};
-  const ganttMetrics=[['completion','Avance de actividades','%'],['onTime','Cumplimiento en fecha','%'],['overdue','Actividades vencidas','actividades'],['unassigned','Actividades sin responsable','actividades'],['coverage','Cobertura de planificación','%'],['milestones','Cumplimiento de hitos','%'],['cycleTime','Tiempo medio hasta el cierre','días'],...HITOS.map(([k,n])=>['hito:'+k,'Hito en plazo: '+n,'%'])];
+  const ganttMetrics=[['completion','Avance de actividades','%'],['onTime','Cumplimiento en fecha','%'],['overdue','Actividades vencidas','actividades'],['unassigned','Actividades sin responsable','actividades'],['coverage','Cobertura de planificación','%'],['milestones','Cumplimiento de hitos','%'],['cycleTime','Tiempo medio hasta el cierre','días'],...hitoDefs(S.planTemplate).map(([k,n])=>['hito:'+k,'Hito en plazo: '+n,'%'])];
   openModal(`<div class="row sp"><h2>${id?'Editar':'Agregar'} KPI</h2><button class="btn" data-act="closeModal">Cerrar</button></div>
     <label class="lb">Nombre<input id="kpe_name" maxlength="100" value="${esc(old.name)}"></label>
     <div class="create-user-grid"><label class="lb">Fuente<select id="kpe_source"><option value="manual" ${old.source==='manual'?'selected':''}>Medición manual / SGSI</option><option value="gantt" ${old.source==='gantt'?'selected':''}>Datos del Gantt</option></select></label>
@@ -2337,7 +2393,8 @@ function kpiDashboardView(hitos = false) {
   const period=UI.kpiPeriod||isoDay(new Date()).slice(0,7), clients=clientOptions().filter(clientOk);
   const client=isAdmin()?(UI.kpiClient||'*'):(clients.includes(UI.kpiClient)?UI.kpiClient:(clients[0]||'*'));
   UI.kpiClient=client;
-  const list=(S.kpiCatalog||[]).filter(k=>k.active!==false&&k.source!=='facts'&&isHitoMetric(k.metric)===hitos);
+  const list=hitos?hitoKpiList():(S.kpiCatalog||[]).filter(k=>k.active!==false&&k.source!=='facts'&&!isHitoMetric(k.metric));
+  const quiet=hitos?list.filter(k=>{const r=kpiMetricValue(k,period,client);return r.value===null&&!/No cuentan/.test(r.detail||'');}):[];
   const compliant=list.filter(k=>kpiState(k,kpiMetricValue(k,period,client).value)==='Cumple').length;
   const measured=list.filter(k=>kpiMetricValue(k,period,client).value!==null).length;
   const saved=(S.kpiSnapshots||[]).some(x=>String(x.period)===String(period)&&String(x.client||'')===String(client==='*'?'':client));
@@ -2348,11 +2405,11 @@ function kpiDashboardView(hitos = false) {
       : `<option value="*" selected>Todos los tickets autorizados</option>`;
   return `<div class="kpi-toolbar"><label class="row sm">Periodo <input type="month" data-ch="kpiPeriod" value="${esc(period)}"></label><label class="row sm">Alcance <select data-ch="kpiClient">${clientOptionsHtml}</select></label><span class="muted sm">${esc(kpiPeriodLabel(period))}</span><span class="grow"></span>${saved?'<span class="pill p-green">Mes consolidado</span>':''}${isAdmin()?`<button class="btn pri" data-act="kpiSnapshotSave">${ic('archive',14)} ${saved?'Actualizar cierre':'Guardar cierre mensual'}</button>`:''}</div>
     <div class="kpi-summary"><div class="card"><b>${list.length}</b><span>Indicadores activos</span></div><div class="card"><b>${measured}/${list.length}</b><span>Con medición disponible</span></div><div class="card"><b>${compliant}</b><span>Dentro de meta</span></div><div class="card"><b>${saved?'Sí':'No'}</b><span>Histórico consolidado</span></div></div>
-    <div class="kpi-grid">${list.map(k=>kpiCard(k,period,client)).join('')||'<div class="empty">No hay indicadores activos. Añade uno desde el catálogo.</div>'}</div>${hitos?hitoTable(period,client):''}`;
+    <div class="kpi-grid">${list.filter(k=>!quiet.includes(k)).map(k=>kpiCard(k,period,client)).join('')||'<div class="empty">'+(hitos&&list.length?'Ningún hito tiene fecha en este mes.':'No hay indicadores activos. Añade uno desde el catálogo.')+'</div>'}</div>${quiet.length?`<p class="muted sm" style="margin-top:10px"><b>Sin fechas en este mes:</b> ${quiet.map(k=>esc(k.name.replace(/ en plazo$/,''))).join(', ')}.</p>`:''}${hitos?hitoTable(period,client,list):''}`;
 }
 function kpiCatalogView() {
-  const all=S.kpiCatalog||[], list=all.filter(k=>!k.archived), old=all.filter(k=>k.archived);
-  return `<div class="section-head"><div><h2>Catálogo de indicadores</h2><p class="muted sm">Cada KPI define propósito, fórmula, meta, frecuencia, responsable y referencia aplicable. Los indicadores manuales requieren registrar la evidencia del periodo.</p></div>${isAdmin()?`${isAdmin()&&defaultKpiCatalog().some(k=>!(S.kpiCatalog||[]).some(x=>x.id===k.id))?`<button class="btn" data-act="kpiDefaults">Recuperar indicadores predeterminados</button>`:''}<button class="btn pri" data-act="kpiAdd">${ic('plus',14)} Agregar KPI</button>`:''}</div>
+  const all=S.kpiCatalog||[], list=all.filter(k=>!k.archived), old=all.filter(k=>k.archived&&k.id!==KPI_CONF);
+  return `<div class="section-head"><div><h2>Catálogo de indicadores</h2><p class="muted sm">Cada KPI define propósito, fórmula, meta, frecuencia, responsable y referencia aplicable. Los indicadores manuales requieren registrar la evidencia del periodo.</p></div>${isAdmin()?`${isAdmin()&&defaultKpiCatalog().some(k=>!isHitoMetric(k.metric)&&!(S.kpiCatalog||[]).some(x=>x.id===k.id))?`<button class="btn" data-act="kpiDefaults">Recuperar indicadores predeterminados</button>`:''}<button class="btn pri" data-act="kpiAdd">${ic('plus',14)} Agregar KPI</button>`:''}</div>
     <div class="table-scroll"><table class="tb"><thead><tr><th>Indicador</th><th>Fuente</th><th>Meta</th><th>Frecuencia</th><th>Responsable</th><th>ISO / control</th><th>En dashboard</th><th></th></tr></thead><tbody>${list.map(k=>`<tr><td><b>${esc(k.name)}</b><div class="muted xs">${esc(k.formula||'')}</div></td><td>${k.source==='facts'?'Tickets':k.source==='gantt'?'Gantt':'Manual / SGSI'}</td><td>${esc(kpiFmt(k.target??null,k.unit))}</td><td>${esc(k.frequency||'—')}</td><td>${esc(k.owner||'—')}</td><td>${esc(k.iso||'—')}</td><td><input type="checkbox" data-ch="kpiActive" data-id="${esc(k.id)}" ${k.active!==false?'checked':''} ${isAdmin()?'':'disabled'}></td><td>${isAdmin()?`<button class="ibtn" data-act="kpiEdit" data-id="${esc(k.id)}">${ic('edit',13)}</button><button class="ibtn" data-act="kpiDelete" data-id="${esc(k.id)}">${ic('trash',13)}</button>`:''}</td></tr>`).join('')}</tbody></table></div>${old.length&&isAdmin()?`<details style="margin-top:14px"><summary>KPIs archivados (${old.length})</summary>${old.map(k=>`<div class="row sp kf-ver"><span>${esc(k.name)}</span><button class="btn sm" data-act="kpiRestore" data-id="${esc(k.id)}">Restaurar</button></div>`).join('')}</details>`:''}`;
 }
 function kpiGanttView() {
@@ -2362,10 +2419,10 @@ function kpiGanttView() {
     ${isAdmin()?`<button class="btn pri" data-act="kpiAdd" style="margin-top:14px">${ic('plus',14)} Añadir medición desde Gantt</button>`:''}`;
 }
 function kpiView() {
-  const tab=UI.kpiTab||'tickets';
-  ensureHitoKpis();
+  hitoMemo=null; ensureHitoKpis();
+  const tab=kpiTabNow();
   return `<div class="page wide-page kpi-page"><div class="section-head"><div><h1>KPIs e indicadores</h1><p class="lead">Pide el indicador que necesitas y consúltalo por mes, cliente, tipo, área o responsable.</p></div><span class="pill p-inference">ISO/IEC 27001:2022 · referencia</span></div>
-    <div class="kpi-tabs"><button class="${tab==='tickets'?'on':''}" data-act="kpiTab" data-tab="tickets">KPIs de tickets</button><button class="${tab==='hitos'?'on':''}" data-act="kpiTab" data-tab="hitos">KPIs por hito</button><button class="${tab==='history'?'on':''}" data-act="kpiTab" data-tab="history">Cierres mensuales</button><button class="${tab==='dashboard'?'on':''}" data-act="kpiTab" data-tab="dashboard">Gantt y SGSI</button><button class="${tab==='catalog'?'on':''}" data-act="kpiTab" data-tab="catalog">Catálogo de indicadores</button><button class="${tab==='gantt'?'on':''}" data-act="kpiTab" data-tab="gantt">Mediciones del Gantt</button></div>
+    <div class="kpi-tabs">${kpiTabsShown().map(([k,n])=>`<button class="${tab===k?'on':''}" data-act="kpiTab" data-tab="${k}">${n}</button>`).join('')}${isAdmin()?`<button data-act="kpiTabs" title="Elegir qué pestañas ven los demás usuarios">${ic('settings',13)} Qué ven los demás</button>`:''}</div>
     ${tab==='tickets'?kfTicketsView():tab==='history'?kfHistoryView():tab==='catalog'?kpiCatalogView():tab==='gantt'?kpiGanttView():kpiDashboardView(tab==='hitos')}
     <div class="kpi-footnote">Los KPI propuestos son una base configurable, no una lista obligatoria de ISO/IEC 27001. Deben ajustarse al alcance del SGSI, los riesgos, los objetivos aprobados, la aplicabilidad de los controles y la disponibilidad de datos verificables.</div>
   </div>`;
@@ -4359,7 +4416,7 @@ const clientOk = c => isAdmin() || (!!cmp(c) && myClients().some(a => cmp(a) ===
 const scopeTxt = c => c === '*' ? 'Todos los clientes' : (!Array.isArray(c) || !c.length ? 'Sin clientes asignados' : (c.length <= 2 ? c.join(', ') : `${c.length} clientes`));
 
 const VIEW_ACT = new Set(['stShow','stMonth','stClient','hrCsv','clientUpdateEdit','clientStatusSave','slackTab','slackRefresh','dfClear','noop','doLogin','logout','nav','bell','alertGo','alertsRead','openTicket','closeTab','calNav','calType','calDay','calWho','calClear','selectDash','toggleFolder','dfType','ttab','closeTab','closeModal','refresh','refreshOne','copyEl','dailyCopy','dailyCopyHTML','archCopy','archDl','stType','stPrint','stReload','gz','viewLevel','viewEdit','pendF','tplSel','tplRegen','tplMail','testConn','askNotif','exportData','syncNow','briefClose','copyCred','owedF','owedCopy','owedCopyBy','reqExport','downloadMeetingAudio','clientMeetingsGo','toggleRail','portfolioSelectAll','portfolioClearSelection','portfolioOpenProject','reqComposer','reqComposerOpenTicket','slackChannelOpen','slackChannelClose','slackChannelFocus','slackDetailTab','slackChannelRefresh','openSlackOnlyTicket','slackOnlyRefresh','aiPanelToggle','kpiTab','kpiGanttConfig']);
-const VIEW_CH = new Set(['myTicketsSearch','dfilter','calSel','calOpt','stSel','pendOver','dailyScope','viewLevel','viewCol','viewKpi','viewHide','tplPick','tplText','extra','owedSel','clientMeetingsSel','portfolioToggleProject','portfolioSearch','portfolioViewMode','portfolioAiMode','slackSearch','slackAllSearch','slackPrivacy','clientStatusSel','globalGanttMode','kpiPeriod','kpiClient']);
+const VIEW_CH = new Set(['kpiHito','myTicketsSearch','dfilter','calSel','calOpt','stSel','pendOver','dailyScope','viewLevel','viewCol','viewKpi','viewHide','tplPick','tplText','extra','owedSel','clientMeetingsSel','portfolioToggleProject','portfolioSearch','portfolioViewMode','portfolioAiMode','slackSearch','slackAllSearch','slackPrivacy','clientStatusSel','globalGanttMode','kpiPeriod','kpiClient']);
 const AI_ACT = new Set(['triageEval','transcribeSaved','aiMenu','aiRun','aiStop','analyze','techRead','repAI','owedAI','owedBatch','aiBatch','stAI','briefAI','dailyAI','tplPolish','summarize','finalAI','aiModels','portfolioAI']);
 function roGuard(kind, name, el) {
   // El inicio de sesión debe poder ejecutarse antes de que exista una sesión o permisos de módulos.
@@ -6093,6 +6150,8 @@ Object.assign(ACT, {
   kpiGanttConfig: () => { UI.kpiTab='gantt'; go('kpis'); },
   kpiAdd: () => kpiEditModal(),
   kpiEdit: d => (S.kpiCatalog||[]).some(k=>k.id===d.id&&k.source==='facts') ? ACT.kfEdit(d) : kpiEditModal(d.id),
+  kpiTabs: () => kpiTabsModal(),
+  kpiTabsSave: () => kpiTabsSave(),
   hitoDone: d => hitoDoneModal(d.id),
   hitoDoneSave: d => hitoDoneSave(d.id),
   kpiDelete: d => {
@@ -6125,7 +6184,7 @@ Object.assign(ACT, {
     if(!isAdmin())return;
     const name=String($('#kpe_name')?.value||'').trim(),source=String($('#kpe_source')?.value||'manual'),metric=String($('#kpe_metric')?.value||'manual'),unit=String($('#kpe_unit')?.value||'').trim(),targetRaw=String($('#kpe_target')?.value||'').trim(),direction=String($('#kpe_direction')?.value||'min'),frequency=String($('#kpe_frequency')?.value||'Mensual').trim(),owner=String($('#kpe_owner')?.value||'').trim(),iso=String($('#kpe_iso')?.value||'').trim(),formula=String($('#kpe_formula')?.value||'').trim();
     if(!name||!unit||!owner||!formula)return toast('Completa nombre, unidad, responsable y fórmula.','err');
-    if(source==='gantt'&&!['completion','onTime','overdue','unassigned','coverage','milestones','cycleTime',...HITOS.map(x=>'hito:'+x[0])].includes(metric))return toast('Selecciona una métrica Gantt válida.','err');
+    if(source==='gantt'&&!['completion','onTime','overdue','unassigned','coverage','milestones','cycleTime'].includes(metric)&&!isHitoMetric(metric))return toast('Selecciona una métrica Gantt válida.','err');
     const id=String(d.id||uid()),old=(S.kpiCatalog||[]).find(x=>x.id===id),k={id,name,source,metric:source==='gantt'?metric:'manual',unit,target:targetRaw===''?null:Number(targetRaw),direction,frequency,owner,iso,formula,group:source==='gantt'?(isHitoMetric(metric)?'Hitos':'Planificación'):'SGSI',active:old?old.active!==false:true,createdAt:old?.createdAt||Date.now(),createdBy:old?.createdBy||meName(),updatedAt:Date.now(),updatedBy:meName()};
     if(targetRaw!==''&&!Number.isFinite(k.target))return toast('La meta debe ser numérica.','err');
     S.kpiCatalog=S.kpiCatalog||[];const idx=S.kpiCatalog.findIndex(x=>x.id===id);if(idx>=0)S.kpiCatalog[idx]=k;else S.kpiCatalog.push(k);
@@ -6195,6 +6254,8 @@ Object.assign(CH, {
   },
   kpiPeriod: el => { UI.kpiPeriod=el.value;render(); },
   kpiClient: el => { UI.kpiClient=el.value;render(); },
+  kpiHito: el => { UI.kpiHito=el.value;render(); },
+  hitoOff: el => hitoOff(el.dataset.id,el.value),
   kpiActive: el => {
     if(!isAdmin())return;
     const k=(S.kpiCatalog||[]).find(x=>x.id===el.dataset.id);if(!k)return;
@@ -7157,7 +7218,7 @@ function itemSave(d) {
   save(400); closeModal(); render(); toast('Cambio guardado.');
 }
 Object.assign(ACT, {
-  kpiDefaults: () => { if (!isAdmin()) return; const add = defaultKpiCatalog().filter(k => !(S.kpiCatalog || []).some(x => x.id === k.id)); S.kpiCatalog = (S.kpiCatalog || []).concat(add); auditAdmin('Recuperó indicadores predeterminados', add.length + ' indicadores'); save(400); render(); toast(`${add.length} indicadores recuperados.`); },
+  kpiDefaults: () => { if (!isAdmin()) return; const add = defaultKpiCatalog().filter(k => !isHitoMetric(k.metric) && !(S.kpiCatalog || []).some(x => x.id === k.id)); S.kpiCatalog = (S.kpiCatalog || []).concat(add); auditAdmin('Recuperó indicadores predeterminados', add.length + ' indicadores'); save(400); render(); toast(`${add.length} indicadores recuperados.`); },
   itemEdit: d => itemModal(d.id, d.iid), itemSave,
   itemReset: d => { const t = S.tickets[String(d.id)]; if (!t) return; if (d.iid === 'close') t.deliveryManual = ''; const ov = (t.ganttOverrides || {})[d.iid]; if (ov) { delete ov.start; delete ov.end; } auditTicket(t, 'Volvió a la fecha de Zendesk', ''); save(400); closeModal(); render(); toast('Se usa la fecha de Zendesk.'); }
 });
