@@ -231,7 +231,7 @@ ul.clean{margin:4px 0 0;padding-left:18px}ul.clean li{margin:2px 0}
 .st-top{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:14px;margin-bottom:14px}
 .st-box{border:1px solid var(--line);border-radius:8px;padding:12px 14px;background:#fff}
 .st-box h3{font-size:13px;margin-bottom:10px;color:#1b2a3a}
-.st-tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.st-tiles{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px}
 .st-tile{border:1px solid var(--line);border-radius:6px;padding:8px 6px;text-align:center;background:var(--soft)}
 .st-tile b{display:block;font-size:22px}.st-tile span{font-size:11px;color:var(--muted)}
 .st-dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;vertical-align:middle}
@@ -1399,22 +1399,5 @@ button.in-count{cursor:pointer}button.in-count:hover{border-color:var(--accent)}
 .sm-box p{margin:6px 0}
 
 /* ===== 6.7 · Horas por cliente ===== */
-.hr-page h2{font-size:15px;margin:22px 0 8px}
-.hr-tabs{margin-bottom:12px}
-.hr-filters{margin-bottom:10px}
-.hr-filters select{width:auto;min-width:160px;max-width:260px}
-.hr-month{display:inline-flex;align-items:center;gap:2px}.hr-month input{width:auto}
-.hr-note{margin:0 0 12px}
-.hr-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px}
-.hr-tile{border:1px solid var(--line);border-radius:10px;background:#fff;padding:12px 14px;display:grid;gap:2px;align-content:start}
-.hr-tile span,.hr-tile small{color:var(--muted);font-size:12px}
-.hr-tile b{font-size:22px;font-variant-numeric:tabular-nums}
-.hr-tile.bad b,.hr-neg{color:var(--red)}
-.hr-page table.tb .num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
-.hr-share{white-space:nowrap}
-.hr-bar{display:inline-block;width:120px;height:9px;border-radius:9px;background:#edf0f2;overflow:hidden;margin-right:8px;vertical-align:middle}
-.hr-bar i{display:block;height:100%}
 .sl-acts{align-items:center}
-@media print{.hr-tile,.hr-bar,.hr-bar i,.hr-page .pill,.hr-page .tag{-webkit-print-color-adjust:exact;print-color-adjust:exact}.hr-page .table-scroll{overflow:visible}}
-.hr-count{color:#1b7a45;border-color:#b9dfc8}.hr-count.off{color:var(--red);border-color:var(--red)}
-.hr-why{max-width:220px;white-space:normal;margin-top:3px}
+.hr-cancel{margin-top:5px}.hr-cancel .btn.on{color:var(--red);border-color:var(--red)}.hr-cancel .xs{margin-top:3px;white-space:normal}
