@@ -4,7 +4,7 @@
    Web estática (GitHub Pages) + proxy Cloudflare Worker (Zendesk, Slack, IA)
    ===================================================================== */
 
-const VERSION = 'v6.9.1';
+const VERSION = 'v6.10.0';
 const DEFAULT_WORKER_URL = String((window.PM_HUB_CONFIG && window.PM_HUB_CONFIG.workerUrl) || '').trim().replace(/\/+$/, '');
 
 /* ---------- utilidades ---------- */
@@ -271,6 +271,7 @@ async function login(url, user, password, remember) {
   S.settings.workerUrl = DEFAULT_WORKER_URL || url; persistLocal();
 }
 function logout(msg) {
+  try { sessionStorage.removeItem(NAV_KEY); } catch { } UI.tabs = []; UI.from = {}; UI.back = null; UI.want = null; UI.wait = false;
   UI.zdm = { m: {}, t: {} }; UI.slackJoin = null; C.slackAs = null; C.zdSt = {}; C.zdStErr = '';
   UI.cr = { list: [], dir: null, note: '', err: '', q: '', busy: false };
   C.identityVerified = false; C.me = null;
@@ -730,7 +731,7 @@ async function refreshTicket(id, notify) {
   // Una ficha Solo Slack nunca se consulta ni se elimina mediante Zendesk.
   let d;
   try { d = await api('/zd/ticket/' + id); }
-  catch (e) { if (!isAdmin() && (e.status === 403 || e.status === 404)) { delete S.tickets[id]; delete C.comments[id]; delete C.slack[id]; UI.tabs = UI.tabs.filter(x => x !== id); if (UI.route.v === 'ticket' && UI.route.id === id) UI.route = { v: 'tickets', id: 'all' }; save(); } throw e; }
+  catch (e) { if (!isAdmin() && (e.status === 403 || e.status === 404)) { delete S.tickets[id]; delete C.comments[id]; delete C.slack[id]; closeRoute(id); save(); } throw e; }
   if (d.deleted) { t.zdClosed = true; t.zdStatus = 'deleted'; t.readyToClose = true; return; }
   Object.assign(C.users, d.users || {});
   const old = C.comments[id] || [], oldIds = new Set(old.map(c => c.id));
@@ -1198,7 +1199,7 @@ function archiveTicket(tid, o = {}) {
   (S.gone = S.gone || {})[tid] = Date.now();
   S.log = (S.log || []).concat(mkLog(tid, o.auto ? 'Sistema' : meName(), o.reason === 'purge' ? 'quitó el ticket (cerrado en Zendesk) y archivó sus notas' : o.auto ? 'cerró y archivó el ticket solo (Zendesk cerrado + canal de Slack archivado)' : 'archivó el ticket')).slice(-200);
   delete S.tickets[tid]; delete C.comments[tid]; delete C.slack[tid];
-  UI.tabs = UI.tabs.filter(x => x !== tid); if (UI.route.v === 'ticket' && UI.route.id === tid) UI.route = { v: 'dash', id: 'all' };
+  closeRoute(tid);
   if (o.auto && o.reason !== 'purge') alertOnce('autoclose:' + tid, '', 'cierre', `#${tid} (${trunc(t.subject, 60)}) se cerró y archivó solo: Zendesk cerrado y canal de Slack archivado. El resumen está en «Archivo de cierres».`);
   save();
 }
@@ -1210,7 +1211,7 @@ function purgeTicket(tid) {
   if (hasManualData(t)) { archiveTicket(tid, { auto: true, reason: 'purge', text: buildFinalSummary(t, false).replace(/\s+$/, '') + `\n\nQuitado automáticamente: el ticket ya no está abierto en Zendesk (${t.zdStatus}).\n` }); return true; }
   keepKpiItems(t); (S.gone = S.gone || {})[tid] = Date.now();
   delete S.tickets[tid]; delete C.comments[tid]; delete C.slack[tid];
-  UI.tabs = UI.tabs.filter(x => x !== tid); if (UI.route.v === 'ticket' && UI.route.id === tid) UI.route = { v: 'dash', id: 'all' };
+  closeRoute(tid);
   return true;
 }
 /* Zendesk resuelto/cerrado/borrado:
@@ -1483,6 +1484,14 @@ function closedLater(t, m) {
 function ticketHoursUsed(t, month) { return hoursByMonth(t).get(String(month)) || 0; }
 const monthName = m => new Date(m + '-01T00:00:00').toLocaleDateString('es-PE', { month: 'long', year: 'numeric' });
 /* Dice en qué meses hay horas cuando el requerimiento no tiene ninguna en el mes consultado. */
+const sumHours = by => Math.round([...by.values()].reduce((a, h) => a + h, 0) * 100) / 100;
+/* Las horas dentro del ticket: las mismas de «Horas por cliente», mes por mes. */
+function ticketHoursBox(t) {
+  if (!canViewModule('status')) return '';
+  const by = hoursByMonth(t), est = repHoursEst(t), now = isoDay(new Date()).slice(0, 7), ks = [...new Set([now, ...by.keys()])].sort().reverse(), edit = canEditModule('status');
+  const twin = (S.statusManual || []).filter(m => m.ticketNo && String(m.ticketNo) === String(t.id)).map(m => sumHours(hoursByMonth(m))).reduce((a, h) => a + h, 0);
+  return `<label class="lb">Horas consumidas</label><div class="field ro tk-hours">${ks.map(m => `<div class="row sp"><span>${esc(monthName(m))}</span>${edit ? `<button class="cell-edit" data-act="timeEntryAdd" data-id="${esc(t.id)}" data-m="${m}" title="Ver o registrar horas"><b>${fmtH(by.get(m) || 0)}</b>${ic('edit', 11)}</button>` : `<b>${fmtH(by.get(m) || 0)}</b>`}</div>`).join('')}<div class="muted sm">Total ${fmtH(sumHours(by))} · Estimadas ${est === '' ? 'por definir' : fmtH(est)}</div>${twin ? `<div class="muted sm">Además hay ${fmtH(twin)} en un registro manual con este número.</div>` : ''}</div>`;
+}
 function shiftNote(t, month) {
   const by = hoursByMonth(t), join = a => a.length > 1 ? a.slice(0, -1).join(', ') + ' y ' + a[a.length - 1] : a[0], ks = [...by.keys()].sort();
   return !ks.length || by.has(month) ? '' : `Tiene ${join(ks.map(k => `${fmtH(by.get(k))} en ${monthName(k)}`))}. Sin horas en ${monthName(month)}`;
@@ -1700,7 +1709,7 @@ function savePortfolio() {
 }
 const UI = {
   zdm: { m: {}, t: {} },   // cerrados del mes que informa Zendesk
-  route: { v: 'home', id: 'all' }, tabs: [], tab: {}, tpl: {}, extra: {}, busy: {}, sync: '', err: '', bell: false,
+  route: { v: 'home', id: 'all' }, back: null, from: {}, want: null, wait: false, navReady: false, tabs: [], tab: {}, tpl: {}, extra: {}, busy: {}, sync: '', err: '', bell: false,
   fAll: { types: [], q: '', status: '', client: '', owner: '', slack: '', attention: false },
   cal: { y: new Date().getFullYear(), m: new Date().getMonth(), types: [], hitos: true, tareas: true, rem: false, area: '', who: '' },
   st: { client: '', month: isoDay(new Date()).slice(0, 7), date: isoDay(new Date()), types: [], show: 'all', src: '' }, slackView: { q: '', selected: '', detail: null, loading: false, tab: 'channels', detailTab: 'activity', privacy: 'all' }, slackSearch: { q: '' }, globalGanttSource: 'all', globalGanttClient: '*', globalGanttScope: 'all', globalGanttTargetUser: '', clientStatusClient: '', gz: 1, nu: { user: '', pass: '' },
@@ -1714,6 +1723,42 @@ const UI = {
 };
 
 const homeRoute = () => canViewModule('home') ? 'home' : routeForModule((PM_MODULES.find(x => canViewModule(x.id)) || { id: 'inbox' }).id);
+/* Vista desde la que se abrió un ticket: al cerrarlo se vuelve ahí, al mismo punto de la página. */
+function navBack(id) {
+  const r = UI.from[id] || UI.back, ok = r && r.v !== 'ticket' && (['home', 'myTickets'].includes(r.v) || canViewModule(moduleForRoute(r.v))); delete UI.from[id];
+  UI.route = ok ? { v: r.v, id: r.id || 'all' } : { v: homeRoute(), id: 'all' }; navScrollTo(ok ? r.y : 0);
+}
+function navScrollTo(y, tb = 0) { UI.want = { y: y || 0, tb: tb || 0, until: Date.now() + 20000 }; }
+['wheel', 'touchmove', 'mousedown', 'keydown'].forEach(e => document.addEventListener(e, () => { UI.want = null; }, { capture: true, passive: true }));
+const closeRoute = id => { UI.tabs = UI.tabs.filter(x => x !== id); if (UI.route.v === 'ticket' && UI.route.id === id) navBack(id); else delete UI.from[id]; };
+/* Al recargar la página se vuelve a la misma pantalla, con sus pestañas y filtros. Vive en esta pestaña del navegador y se borra al salir. */
+const NAV_KEY = 'pm_nav_v1';
+const NAV_UI = ['route', 'back', 'from', 'tabs', 'tab', 'fAll', 'cal', 'st', 'globalGanttSource', 'globalGanttClient', 'globalGanttScope', 'globalGanttTargetUser', 'globalGanttMode', 'ganttHitos', 'gz', 'clientStatusClient', 'clientMeetings', 'daily', 'pend', 'owed', 'kpiTab', 'kpiPeriod', 'kpiClient', 'kpiHito', 'intakeSearch', 'moreFilters', 'navMore', 'slackSearch'];
+const NAV_KF = ['from', 'to', 'client', 'type', 'area', 'assignee', 'group'], NAV_MT = ['q', 'origin', 'status', 'client'];
+const pickOf = (o, ks) => Object.fromEntries(ks.filter(k => o && o[k] !== undefined).map(k => [k, o[k]]));
+function navSave() {
+  if (!UI.navReady || !session()) return;
+  const y = UI.want ? UI.want.y : $('.view') ? $('.view').scrollTop : 0, tb = UI.want ? UI.want.tb : $('.tk-body') ? $('.tk-body').scrollTop : 0;
+  try { sessionStorage.setItem(NAV_KEY, JSON.stringify({ u: session().user, y, tb, ui: pickOf(UI, NAV_UI), kf: pickOf(UI.kf, NAV_KF), mt: pickOf(UI.myTickets, NAV_MT), inbox: { f: UI.inbox.f, id: UI.inbox.id }, slack: UI.slackView.selected || '', slackQ: UI.slackView.q || '' })); } catch { }
+}
+function navRestore() {
+  let n = null; try { n = JSON.parse(sessionStorage.getItem(NAV_KEY)); } catch { }
+  if (!n || !n.ui || !n.ui.route || !session() || n.u !== session().user) return null;
+  const plain = x => x && typeof x === 'object' && !Array.isArray(x);
+  for (const k of NAV_UI) if (n.ui[k] !== undefined) UI[k] = plain(UI[k]) && !['route', 'back', 'from', 'tab'].includes(k) ? { ...UI[k], ...n.ui[k] } : n.ui[k];
+  Object.assign(UI.kf, n.kf); Object.assign(UI.myTickets, n.mt); Object.assign(UI.inbox.f, (n.inbox || {}).f); UI.slackView.q = n.slackQ || '';
+  UI.wait = true;   // los tickets pueden llegar después: mientras tanto no se cambia de pantalla
+  navScrollTo(n.y, n.tb); return n;
+}
+/* Lo que cada pantalla carga al abrirse, después de recuperar los datos. */
+async function navResume(n) {
+  UI.wait = false; if (!n) return;
+  UI.tabs = UI.tabs.filter(id => S.tickets[id]); const v = UI.route.v;
+  if (v === 'ticket' && !S.tickets[UI.route.id]) navBack(UI.route.id);
+  else if (v === 'slack' && n.slack && !UI.slackView.selected && C.channels.some(c => String(c.id) === String(n.slack))) await ACT.slackChannelOpen({ id: n.slack });
+  else if (v === 'inbox' && n.inbox && n.inbox.id && !UI.inbox.id) await ACT.inOpen({ id: n.inbox.id });
+  render();
+}
 function go(v, id) {
   if (!isAdmin() && v === 'tickets') { UI.route = { v: 'myTickets', id: 'all' }; UI.bell = false; render(); return; }
   if (!isAdmin() && v === 'slack') { UI.route = { v: 'myTickets', id: 'all' }; UI.bell = false; render(); return toast('Los canales Slack se administran únicamente desde la cuenta administradora. Tus requerimientos están en Mis tickets.'); }
@@ -1722,7 +1767,9 @@ function go(v, id) {
     toast(`No tienes acceso al módulo ${moduleLabel(moduleForRoute(v))}.`, 'err');
     return;
   }
-  if (UI.route.v !== 'ticket') UI.backTo = UI.route.v;
+  const y = $('.view') ? $('.view').scrollTop : 0;
+  if (UI.route.v !== 'ticket') UI.back = { ...UI.route, y };
+  if (v === 'ticket') UI.from[id] = UI.route.v !== 'ticket' ? UI.back : UI.route.id === id ? UI.from[id] : UI.from[UI.route.id] || UI.back;
   UI.route = { v, id }; UI.bell = false;
   if (v === 'settings' || ['team','teamActivity','teamAudit'].includes(v)) { loadMe(); if (adminMode()) loadUsers(); if (v === 'teamAudit') UI.audit = null; if (v === 'settings') { UI.aiStat = null; loadHealth(); } }
   if (v === 'inbox') { UI.inbox.id = 0; UI.inbox.cur = null; UI.inbox.list = null; }
@@ -1751,14 +1798,20 @@ function loginHTML() {
 function render() {
   pendingRender = false;
   if (!session() || !(DEFAULT_WORKER_URL || S.settings.workerUrl)) { $('#app').innerHTML = loginHTML(); return; }
-  const sc = $('.view') ? $('.view').scrollTop : 0;
-  const tb = $('.tk-body') ? $('.tk-body').scrollTop : 0;
+  // La misma pantalla conserva su posición, también dentro del Gantt y de las tablas; otra pantalla empieza arriba.
+  const at = `${UI.route.v}|${UI.route.id}`, stay = render.at === at, tab = UI.route.v === 'ticket' ? UI.tab[UI.route.id] || 'seg' : UI.route.v === 'kpis' ? UI.kpiTab : '', same = stay && render.tab === tab, w = UI.want; render.at = at; render.tab = tab;
+  const sc = w ? w.y : stay && $('.view') ? $('.view').scrollTop : 0;
+  const tb = w ? w.tb : same && $('.tk-body') ? $('.tk-body').scrollTop : 0;
+  const INNER = '.gantt,.table-scroll,.tk-left,.tk-right', inner = same ? $$(INNER).map(x => [x.className, x.scrollLeft, x.scrollTop, x.dataset.done]) : [];
   const navScroll = $('.nav-scroll') ? $('.nav-scroll').scrollTop : (UI.navScroll || 0);
   if (C.me && C.me.mustChange) { $('#app').innerHTML = `<div class="login-wrap"><div class="login card">${passwordHTML(true)}</div></div>`; return; }
   $('#app').innerHTML = railHTML() + `<div class="main">${tabsHTML()}<div class="view">${viewHTML()}</div></div>` + (UI.bell ? bellHTML() : '');
   const v = $('.view'); if (v) v.scrollTop = sc;
   const b = $('.tk-body'); if (b) b.scrollTop = tb;
   const nav = $('.nav-scroll'); if (nav) { nav.scrollTop = navScroll; UI.navScroll = navScroll; }
+  if (inner.length) { const now = $$(INNER); if (now.length === inner.length) now.forEach((x, i) => { const [c, l, t, d] = inner[i]; if (x.className !== c) return; x.scrollLeft = l; x.scrollTop = t; if (d) x.dataset.done = d; }); }
+  if (w && ((v && Math.abs(v.scrollTop - w.y) < 2 && (!b || Math.abs(b.scrollTop - w.tb) < 2) && !UI.wait) || Date.now() > w.until)) UI.want = null;
+  navSave();
   const g = $('.gantt'); if (g && g.dataset.today && !g.dataset.done) { g.dataset.done = 1; g.scrollLeft = Math.max(0, +g.dataset.today - 420); }
   updateBell();
 }
@@ -1819,7 +1872,7 @@ function syncHTML() {
 }
 function tabsHTML() {
   const hr = homeRoute();
-  const home = `<div class="tab ${UI.route.v !== 'ticket' ? 'on' : ''}" data-act="nav" data-v="${UI.route.v === 'ticket' ? UI.backTo || hr : hr}">${ic('home', 14)}<span class="t">${UI.route.v === 'ticket' ? 'Volver' : 'Inicio'}</span></div>`;
+  const home = `<div class="tab ${UI.route.v !== 'ticket' ? 'on' : ''}" data-act="${UI.route.v === 'ticket' ? 'backView' : 'nav'}" data-v="${hr}">${ic('home', 14)}<span class="t">${UI.route.v === 'ticket' ? 'Volver' : 'Inicio'}</span></div>`;
   const tks = UI.tabs.map(id => {
     const t = S.tickets[id]; if (!t) return '';
     return `<div class="tab ${UI.route.v === 'ticket' && UI.route.id === id ? 'on' : ''}" data-act="openTicket" data-id="${esc(id)}"><span class="t">${isSlackOnlyRecord(t) ? esc(t.subject || ('#' + (t.slackName || 'Slack'))) : esc(t.subject) + ' #' + esc(id)}</span><span class="x" data-act="closeTab" data-id="${esc(id)}">${ic('x', 12)}</span></div>`;
@@ -1834,6 +1887,7 @@ function bellHTML() {
   return `<div class="bellmenu"><div class="row sp" style="padding:10px 12px;border-bottom:1px solid var(--line)"><b>Notificaciones</b><button class="btn sm" data-act="alertsRead">Marcar leídas</button></div>${items || '<div class="empty">Sin notificaciones</div>'}</div>`;
 }
 function viewHTML() {
+  if (UI.wait && UI.route.v === 'ticket' && !S.tickets[UI.route.id]) return '<div class="empty">Abriendo el ticket…</div>';
   const mod = moduleForRoute();
   if (!canViewModule(mod) && !(UI.route.v === 'ticket' && canOpenTicket(UI.route.id))) return `<div class="page access-denied"><div class="access-icon">${ic('alert', 28)}</div><h1>Acceso restringido</h1><p class="lead">Tu perfil no tiene permiso para abrir ${esc(moduleLabel(mod))}. Solicita este módulo al administrador.</p></div>`;
   if (!configured() && UI.route.v !== 'settings') return `<div class="page"><h1>Bienvenido</h1><p class="lead">Conecta primero el Worker (Zendesk, Slack e IA). Toma 10 minutos y es gratis.</p><button class="btn pri" data-act="nav" data-v="settings">Ir a Ajustes</button></div>`;
@@ -2764,6 +2818,7 @@ function propsHTML(t, ru, ag) {
     <label class="lb">Estado general PM Hub</label>${canEditModule('ticket')?`<select data-ch="internal" data-id="${t.id}"><option value="">Automático (${esc(derivedStatus(t))})</option>${ticketStatusOptions().map(s => `<option ${t.internal === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>`:`<div class="field ro">${esc(statusOf(t))}</div>`}${sigLine(t, 'estado')}${(t.statusHistory||[]).length ? `<div class="muted sm">Último cambio: ${esc(prettyUser((t.statusHistory||[]).slice(-1)[0].by))} · ${esc(fmtTS((t.statusHistory||[]).slice(-1)[0].at))}</div>` : ''}
     <label class="lb">Tipo</label><div class="field ro">${tagOf(t)} ${esc(t.formName)}</div>
     <label class="lb">Cliente</label><div class="field ro">${esc(t.client || '—')}</div>
+    ${ticketHoursBox(t)}
     <label class="lb">Fecha de cierre</label>${canEditModule('ticket')?`<input type="date" data-ch="delivery" data-id="${t.id}" value="${esc(dv ? dv.date : '')}">`:`<div class="field ro">${esc(dv?fmtDue(dv.date):'Sin fecha registrada')}</div>`}<div class="muted sm" style="margin-top:3px">${dv ? (dv.src === 'zendesk' ? 'Desde Zendesk: ' + esc(norm(dv.title)==='fecha de entrega'?'Fecha de cierre':dv.title) : 'Puesta a mano (solo en esta web)') : 'Sin fecha de cierre registrada'}</div>
     <label class="lb">Canal de Slack</label>${slackBlock}
     <label class="lb">Etiquetas</label><div class="field ro ztags">${(t.tags || []).map(x => `<span class="ztag">${esc(x)}</span>`).join('') || '—'}</div>
@@ -3482,20 +3537,22 @@ const whoDatalist = () => `<datalist id="dl_who">${whoSuggestions().map(w => `<o
 const statePill = s => `<span class="pill ${({ Vencido: 'p-red', Hecho: 'p-green', Pasado: 'p-grey', Hoy: 'p-cliente', 'En curso': 'p-inference', 'Próximo': 'p-grey' })[s] || 'p-grey'}">${s}</span>`;
 
 /* Registro de horas por ticket: el consumo mensual se suma automáticamente por cliente. */
-function timeEntryModal(id) {
+function timeEntryModal(id, forMonth) {
   if (!canEditModule('status')) return toast('No tienes permiso para registrar horas.', 'err');
   const t = statusRecordById(id);
   if (!t) return toast('No se encontró el ticket o requerimiento.', 'err');
   if (t.closedRec && !isAdmin()) return toast('Solo la cuenta administradora puede cambiar las horas de un ticket ya cerrado.', 'err');
-  const month = UI.st.month || isoDay(new Date()).slice(0, 7);
+  // Desde «Horas por cliente» se abre en el mes que se está viendo; desde el ticket, en el mes actual.
+  const month = UI.teMonth = forMonth || (UI.route.v === 'status' && UI.st.month) || isoDay(new Date()).slice(0, 7);
   const today = isoDay(new Date());
   const defaultDate = today.slice(0, 7) === month ? today : `${month}-01`;
-  const note = shiftNote(t, month);
+  const by = hoursByMonth(t), all = sumHours(by), manual = Number((repOf(t).hours || {})[month]) || 0, months = [...by.keys()].sort().reverse();
   const entries = timeEntriesOf(t).filter(x => timeEntryMonth(x) === month).slice().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   const total = ticketHoursUsed(t, month);
   openModal(`<div class="hour-entry-modal">
-    <div class="row sp"><div><h2>Registrar horas · ${esc(t.client || 'Sin cliente')}</h2><p class="muted sm">${esc(t.subject || ('Ticket #' + t.id))} · Periodo ${esc(month)}</p></div><button class="ibtn" data-act="closeModal" aria-label="Cerrar">${ic('x',18)}</button></div>
-    <div class="hour-entry-total"><span>Consumo acumulado de este requerimiento</span><b>${fmtH(total)}</b></div>${note ? `<p class="muted sm">${esc(note)}.</p>` : ''}
+    <div class="row sp"><div><h2>Registrar horas · ${esc(t.client || 'Sin cliente')}</h2><p class="muted sm">${esc(t.subject || ('Ticket #' + t.id))}</p></div><button class="ibtn" data-act="closeModal" aria-label="Cerrar">${ic('x',18)}</button></div>
+    <div class="row wrap" style="margin-top:12px"><button class="ibtn" data-act="teMonth" data-id="${esc(id)}" data-m="${ymAdd(month, -1)}" title="Mes anterior">‹</button><b>${esc(monthName(month))}</b><button class="ibtn" data-act="teMonth" data-id="${esc(id)}" data-m="${ymAdd(month, 1)}" title="Mes siguiente">›</button>${months.map(m => `<button class="chip ${m === month ? 'on' : ''}" data-act="teMonth" data-id="${esc(id)}" data-m="${m}">${esc(monthName(m))} <b>${fmtH(by.get(m))}</b></button>`).join('')}</div>
+    <div class="hour-entry-total"><span>Consumidas en ${esc(monthName(month))}</span><b>${fmtH(total)}</b></div><p class="muted sm">Total del requerimiento en todos los meses: <b>${fmtH(all)}</b></p>
     <div class="create-user-grid">
       <label class="lb">Fecha de inicio<input type="date" id="te_date" value="${esc(defaultDate)}" required></label>
       <label class="lb">Fecha fin<input type="date" id="te_date_end" value="${esc(defaultDate)}" min="${esc(defaultDate)}" required></label>
@@ -3503,8 +3560,8 @@ function timeEntryModal(id) {
     </div>
     <label class="lb">Descripción del trabajo realizado<textarea id="te_description" rows="2" maxlength="500" placeholder="Ej. Reunión de coordinación, configuración, pruebas…"></textarea></label>
     <div class="row sp" style="margin-top:12px"><span class="muted sm">El registro quedará firmado con tu usuario.</span><button class="btn pri" data-act="timeEntrySave" data-id="${esc(id)}">${ic('check',14)} Registrar horas</button></div>
-    <div class="hour-entry-history"><h3>Registros del periodo</h3>${entries.length ? entries.map(x => `<div class="hour-entry-row"><div><b>${esc(fmtDue(x.date))}${x.dateEnd && x.dateEnd !== x.date ? ' → ' + esc(fmtDue(x.dateEnd)) : ''} · ${fmtH(x.hours)}</b><div class="muted sm">${esc(x.description || 'Sin descripción')} · ${esc(prettyUser(x.by || ''))}</div></div>${(isAdmin() || norm(x.by) === norm(meName())) ? `<button class="ibtn" data-act="timeEntryDelete" data-id="${esc(id)}" data-entry="${esc(x.id)}" title="Eliminar registro">${ic('trash',14)}</button>` : ''}</div>`).join('') : '<div class="empty">No hay registros de horas para este periodo.</div>'}</div>
-    <p class="muted xs">Los registros se suman a las horas manuales existentes. No se calcula tiempo automáticamente a partir de mensajes de Slack o Zendesk.</p>
+    <div class="hour-entry-history"><h3>Horas de ${esc(monthName(month))}</h3><div class="hour-entry-row"><div><b>Ajuste manual</b><div class="muted sm">El mismo que se edita con el lápiz en «Horas por cliente». Se suma a los registros.</div></div><span class="row"><input type="number" id="te_adj" min="0" step="0.25" style="width:90px" value="${manual || ''}" placeholder="0" aria-label="Ajuste manual de horas"><button class="btn sm" data-act="teAdjSave" data-id="${esc(id)}">Guardar</button></span></div>${entries.length ? entries.map(x => `<div class="hour-entry-row"><div><b>${esc(fmtDue(x.date))}${x.dateEnd && x.dateEnd !== x.date ? ' → ' + esc(fmtDue(x.dateEnd)) : ''} · ${fmtH(x.hours)}</b><div class="muted sm">${esc(x.description || 'Sin descripción')} · ${esc(prettyUser(x.by || ''))}</div></div>${(isAdmin() || norm(x.by) === norm(meName())) ? `<button class="ibtn" data-act="timeEntryDelete" data-id="${esc(id)}" data-entry="${esc(x.id)}" title="Eliminar registro">${ic('trash',14)}</button>` : ''}</div>`).join('') : '<div class="empty">No hay registros con fecha en este mes.</div>'}</div>
+    <p class="muted xs">Son las mismas horas que ves en «Horas por cliente». No se calcula tiempo automáticamente a partir de mensajes de Slack o Zendesk.</p>
   </div>`);
 }
 
@@ -4478,7 +4535,7 @@ const restricted = () => !isAdmin();
 const clientOk = c => isAdmin() || (!!cmp(c) && myClients().some(a => cmp(a) === cmp(c)));
 const scopeTxt = c => c === '*' ? 'Todos los clientes' : (!Array.isArray(c) || !c.length ? 'Sin clientes asignados' : (c.length <= 2 ? c.join(', ') : `${c.length} clientes`));
 
-const VIEW_ACT = new Set(['stShow','stMonth','stClient','hrCsv','clientUpdateEdit','clientStatusSave','slackTab','slackRefresh','dfClear','noop','doLogin','logout','nav','bell','alertGo','alertsRead','openTicket','closeTab','calNav','calType','calDay','calWho','calClear','selectDash','toggleFolder','dfType','ttab','closeTab','closeModal','refresh','refreshOne','copyEl','dailyCopy','dailyCopyHTML','archCopy','archDl','stType','stPrint','stReload','gz','viewLevel','viewEdit','pendF','tplSel','tplRegen','tplMail','testConn','askNotif','exportData','syncNow','briefClose','copyCred','owedF','owedCopy','owedCopyBy','reqExport','downloadMeetingAudio','clientMeetingsGo','toggleRail','portfolioSelectAll','portfolioClearSelection','portfolioOpenProject','reqComposer','reqComposerOpenTicket','slackChannelOpen','slackChannelClose','slackChannelFocus','slackDetailTab','slackChannelRefresh','openSlackOnlyTicket','slackOnlyRefresh','aiPanelToggle','kpiTab','kpiGanttConfig']);
+const VIEW_ACT = new Set(['backView','teMonth','stShow','stMonth','stClient','hrCsv','clientUpdateEdit','clientStatusSave','slackTab','slackRefresh','dfClear','noop','doLogin','logout','nav','bell','alertGo','alertsRead','openTicket','closeTab','calNav','calType','calDay','calWho','calClear','selectDash','toggleFolder','dfType','ttab','closeTab','closeModal','refresh','refreshOne','copyEl','dailyCopy','dailyCopyHTML','archCopy','archDl','stType','stPrint','stReload','gz','viewLevel','viewEdit','pendF','tplSel','tplRegen','tplMail','testConn','askNotif','exportData','syncNow','briefClose','copyCred','owedF','owedCopy','owedCopyBy','reqExport','downloadMeetingAudio','clientMeetingsGo','toggleRail','portfolioSelectAll','portfolioClearSelection','portfolioOpenProject','reqComposer','reqComposerOpenTicket','slackChannelOpen','slackChannelClose','slackChannelFocus','slackDetailTab','slackChannelRefresh','openSlackOnlyTicket','slackOnlyRefresh','aiPanelToggle','kpiTab','kpiGanttConfig']);
 const VIEW_CH = new Set(['kpiHito','myTicketsSearch','dfilter','calSel','calOpt','stSel','pendOver','dailyScope','viewLevel','viewCol','viewKpi','viewHide','tplPick','tplText','extra','owedSel','clientMeetingsSel','portfolioToggleProject','portfolioSearch','portfolioViewMode','portfolioAiMode','slackSearch','slackAllSearch','slackPrivacy','clientStatusSel','globalGanttMode','kpiPeriod','kpiClient']);
 const AI_ACT = new Set(['triageEval','transcribeSaved','aiMenu','aiRun','aiStop','analyze','techRead','repAI','owedAI','owedBatch','aiBatch','stAI','briefAI','dailyAI','tplPolish','summarize','finalAI','aiModels','portfolioAI']);
 function roGuard(kind, name, el) {
@@ -4584,7 +4641,7 @@ function purgeForbidden() {
   }
   S.archive = (S.archive || []).filter(a => clientOk(a.client));
   for (const c of Object.keys(S.clientCfg || {})) if (!clientOk(c)) delete S.clientCfg[c];
-  if (UI.route.v === 'ticket' && !S.tickets[UI.route.id]) UI.route = { v: canViewModule('dash') ? 'dash' : routeForModule((PM_MODULES.find(x => canViewModule(x.id)) || { id: 'dash' }).id), id: 'all' };
+  if (!UI.wait && UI.route.v === 'ticket' && !S.tickets[UI.route.id]) UI.route = { v: canViewModule('dash') ? 'dash' : routeForModule((PM_MODULES.find(x => canViewModule(x.id)) || { id: 'dash' }).id), id: 'all' };
 }
 
 /* ---------- equipo, presencia y usuarios ---------- */
@@ -4767,7 +4824,7 @@ function applyShared(d) {
     const t = S.tickets[id] || (S.tickets[id] = { id: String(id), steps: [], reminders: [], meetings: [], notes: '', ai: null, slackId: '', internal: '', converted: {}, zdSeen: '', lastSlackTs: '0' });
     SH_T.forEach(k => { if (f[k] !== undefined) t[k] = f[k]; });
   }
-  for (const id of Object.keys(S.gone)) if (S.tickets[id]) { delete S.tickets[id]; UI.tabs = UI.tabs.filter(x => x !== id); if (UI.route.v === 'ticket' && UI.route.id === id) UI.route = { v: homeRoute(), id: 'all' }; }
+  for (const id of Object.keys(S.gone)) if (S.tickets[id]) { delete S.tickets[id]; closeRoute(id); }
   slackSettle();
   Object.values(S.tickets).forEach(t => { t._sh = true; if (!Array.isArray(t.steps)) t.steps = []; if (!Array.isArray(t.reminders)) t.reminders = []; if (!Array.isArray(t.meetings)) t.meetings = []; if (!t.converted) t.converted = {}; });
 }
@@ -4838,7 +4895,7 @@ async function syncShared(manual, module = moduleForRoute(), forceSlack = false)
               UI.tabs = UI.tabs.filter(x => String(x) !== String(id));
             }
           }
-          if (UI.route.v === 'ticket' && !S.tickets[UI.route.id]) UI.route = { v: 'myTickets', id: 'all' };
+          if (!UI.wait && UI.route.v === 'ticket' && !S.tickets[UI.route.id]) navBack(UI.route.id);
         }
         remote = res.same ? { rev: res.rev, data: base } : { rev: res.rev || 0, data: res.data || null };
       }
@@ -5322,6 +5379,7 @@ const ACT = {
   },
   logout: () => { if (confirm('¿Cerrar sesión? Tus datos quedan en el servidor y se borran de este navegador.')) logoutClean(); },
   nav: d => go(d.v, d.id),
+  backView: () => { const id = UI.route.id, f = UI.from[id]; navBack(id); if (f) UI.from[id] = f; render(); },
   bell: () => { UI.bell = !UI.bell; render(); },
   alertGo: d => { const a = S.notifications.find(x => x.id === d.aid); if (a) a.read = true; save(); UI.bell = false; if (a && a.kind === 'canal') return go('slackSearch'); d.id && S.tickets[d.id] ? go('ticket', d.id) : go(a && a.kind === 'cal' ? 'cal' : 'daily'); },
   alertsRead: () => { S.notifications.forEach(a => a.read = true); save(); render(); },
@@ -5347,7 +5405,7 @@ const ACT = {
   copyAskDate: () => copy(askDateMessage(missingDelivery(calMissTypes()))),
   calWho: d => { UI.cal.who = UI.cal.who === d.w ? '' : d.w; render(); },
   calClear: () => { UI.cal.who = ''; UI.cal.area = ''; render(); },
-  closeTab: d => { UI.tabs = UI.tabs.filter(x => x !== d.id); if (UI.route.v === 'ticket' && UI.route.id === d.id) UI.route = { v: canViewModule('dash') ? 'dash' : routeForModule((PM_MODULES.find(x => canViewModule(x.id)) || { id: 'dash' }).id), id: 'all' }; render(); },
+  closeTab: d => { closeRoute(d.id); render(); },
   refresh: () => { UI.forceMeta = true; syncAll(true, true); },
   refreshOne: async d => { const t = T_(d.id); if (isSlackOnlyRecord(t)) return ACT.slackOnlyRefresh(d); try { await refreshTicket(d.id, true); if (t.slackId) await refreshSlack(t); } catch (e) { toast(e.message, 'err'); } save(); render(); },
   /* dashboards */
@@ -5703,7 +5761,15 @@ Object.assign(ACT, {
   myTicketsClearFilters: () => { UI.myTickets.q = ''; UI.myTickets.origin = 'all'; UI.myTickets.status = 'all'; UI.myTickets.client = 'all'; render(); },
 });
 Object.assign(ACT, CANCEL_ACT, REC_ACT, {
-  timeEntryAdd: d => timeEntryModal(d.id),
+  timeEntryAdd: d => timeEntryModal(d.id, d.m),
+  teMonth: d => timeEntryModal(d.id, d.m),
+  teAdjSave: d => {
+    if (!canEditModule('status')) return toast('No tienes permiso para registrar horas.', 'err');
+    const raw = String(($('#te_adj') || {}).value || '').trim().replace(',', '.'), h = Number(raw), m = UI.teMonth;
+    if (!Number.isFinite(h) || h < 0) return toast('Las horas deben ser un número igual o mayor que cero.', 'err');
+    const t = statusRecordForEdit(d.id); if (!t) return; const r = repOf(t); if (raw === '') delete r.hours[m]; else r.hours[m] = h;
+    auditTicket(t, 'Actualizó Status', `ajuste de horas ${m}: ${fmtH(h)}`); save(900, 'status'); timeEntryModal(d.id, m); pendingRender = true; checkHourPackAlerts(); toast('Horas actualizadas.');
+  },
   timeEntrySave: d => {
     if (!canEditModule('status')) return toast('No tienes permiso para registrar horas.', 'err');
     const t = statusRecordById(d.id); if (!t) return toast('No se encontró el ticket o requerimiento.', 'err');
@@ -5715,7 +5781,7 @@ Object.assign(ACT, CANCEL_ACT, REC_ACT, {
     const description = String(($('#te_description') || {}).value || '').trim();
     const today = isoDay(new Date());
     // Si las fechas caen fuera del mes que se está viendo, las horas van al mes de la fecha de inicio.
-    const shown = UI.st.month || today.slice(0, 7), period = date.slice(0, 7) <= shown && dateEnd.slice(0, 7) >= shown ? shown : date.slice(0, 7);
+    const shown = UI.teMonth || today.slice(0, 7), period = date.slice(0, 7) <= shown && dateEnd.slice(0, 7) >= shown ? shown : date.slice(0, 7);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{4}-\d{2}-\d{2}$/.test(dateEnd) || dateEnd < date) return toast('Selecciona fechas válidas: la fecha fin no puede ser anterior al inicio.', 'err');
     if (hoursRaw === '' || !Number.isFinite(hoursValue) || hours < 0 || hours > 1000) return toast('Indica las horas de esfuerzo reales (de 0 a 1.000 horas).', 'err');
     if (!description) return toast('Describe brevemente el trabajo realizado.', 'err');
@@ -5732,7 +5798,7 @@ Object.assign(ACT, CANCEL_ACT, REC_ACT, {
     if (!confirm(`¿Eliminar el registro de ${fmtH(entry.hours)} del ${fmtDue(entry.date)}?`)) return;
     r.timeEntries = r.timeEntries.filter(x => String(x.id) !== String(d.entry));
     auditTicket(t, 'Eliminó registro de horas', `${entry.date} · ${fmtH(entry.hours)} · ${entry.by || ''}`);
-    save(900, 'status'); timeEntryModal(d.id); checkHourPackAlerts(); toast('Registro de horas eliminado.');
+    save(900, 'status'); timeEntryModal(d.id, UI.teMonth); pendingRender = true; checkHourPackAlerts(); toast('Registro de horas eliminado.');
   }
 });
 
@@ -6415,6 +6481,7 @@ document.addEventListener('focusout', () => setTimeout(() => {
   if (!(a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) && !$('#modal').innerHTML) render();
 }, 200));
 window.addEventListener('pagehide', flushSave);
+window.addEventListener('pagehide', navSave);
 window.addEventListener('beforeunload', e => { flushSave(); if (REC.on || (session() && isPending() && navigator.onLine)) { e.preventDefault(); e.returnValue = ''; } });
 
 /* =====================================================================
@@ -7026,7 +7093,7 @@ function slackClose(t, text) {
   t.statusHistory = (Array.isArray(t.statusHistory) ? t.statusHistory : []).concat(from !== 'Cerrado' ? [{ from, to: 'Cerrado', by: meName(), at }] : []).slice(-100);
   auditTicket(t, 'Cerró y archivó el ticket', ''); slackSettle();
   S.archive.unshift({ id: t.id, code: tRef(t), subject: t.subject, client: t.client, type: kindOf(t), closedAt: new Date(at).toISOString(), summary: text, by: meName() });
-  UI.tabs = UI.tabs.filter(x => x !== t.id); if (UI.route.v === 'ticket' && UI.route.id === t.id) UI.route = { v: 'dash', id: 'all' };
+  closeRoute(t.id);
   save(300, 'ticket');
 }
 Object.assign(ACT, {
@@ -7065,6 +7132,7 @@ function slackOnlyPropsHTML(t) {
     <label class="lb">Tipo y nombre</label><div class="field row sp"><span>${tagOf(t)} ${esc(kindName(t))}</span>${isAdmin() ? `<button class="ibtn" data-act="slackChannelAssign" data-id="${esc(t.slackId)}" title="Editar tipo o nombre">${ic('edit', 13)}</button>` : ''}</div>
     <label class="lb">Cliente</label>${isAdmin() ? slackField(t, 'client', t.client, 'Cliente', 'dl_cli') : `<div class="field ro">${esc(t.client || '—')}</div>`}
     <label class="lb">Fecha de cierre</label>${ro ? `<div class="field ro">${esc(dv ? fmtDue(dv.date) : 'Sin fecha registrada')}</div>` : `<input type="date" data-ch="delivery" data-id="${esc(t.id)}" value="${esc(dv ? dv.date : '')}">`}
+    ${ticketHoursBox(t)}
     <label class="lb">Horas estimadas</label>${slackField(t, 'hEst', repOf(t).hEst, 'Ej. 12')}
     <label class="lb">Canal de Slack</label><div class="field ro">${ic('hash', 14)} ${esc(channel?.name || t.slackName || 'Canal no disponible')}<div class="muted sm">${members.length || Number(channel?.num_members || 0)} integrante(s)</div></div>
     <label class="lb">Etiquetas</label>${slackField(t, 'labels', (t.labels || []).join(', '), 'Separadas por comas')}
@@ -7325,7 +7393,10 @@ function ganttOutside(users) {
   // Sin cambios pendientes, el servidor manda: lo local se toma como «sin tocar».
   if (session() && isAdmin() && !isPending()) { SH.base = { rev: 0, data: extractShared() }; SH.rev = 0; }
   if (C.me && C.me.mustChange) { render(); return; }
-  if (session() && C.identityVerified && !canViewModule(moduleForRoute())) {
+  const nav = session() && C.identityVerified ? navRestore() : null; UI.navReady = true;
+  if (nav && ['settings', 'team', 'teamActivity', 'teamAudit'].includes(UI.route.v) && adminMode()) loadUsers();
+  if (nav && UI.route.v === 'slackSearch') crOpen();
+  if (session() && C.identityVerified && !canViewModule(moduleForRoute()) && !(UI.route.v === 'ticket' && nav)) {
     const first = PM_MODULES.find(x => canViewModule(x.id));
     UI.route = first ? { v: routeForModule(first.id), id: 'all' } : { v: 'myTickets', id: 'all' };
   }
@@ -7336,7 +7407,7 @@ function ganttOutside(users) {
     loadAiModels(true);
     startTimers();
     if (canSyncShared() && isAdmin()) await syncShared();
-    await syncAll(true, true);
+    try { await syncAll(true, true); } finally { await navResume(nav); }
   }
   tick();
 })();
