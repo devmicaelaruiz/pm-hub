@@ -1,6 +1,5 @@
 'use strict';
-
-const VERSION = 'v6.7.0';
+const VERSION = 'v6.7.2';
 const DEFAULT_WORKER_URL = String((window.PM_HUB_CONFIG && window.PM_HUB_CONFIG.workerUrl) || '').trim().replace(/\/+$/, '');
 
 /* ---------- utilidades ---------- */
@@ -265,7 +264,7 @@ async function login(url, user, password, remember) {
   S.settings.workerUrl = DEFAULT_WORKER_URL || url; persistLocal();
 }
 function logout(msg) {
-  UI.zdm = { m: {}, t: {} }; UI.slackJoin = null; C.slackAs = null;
+  UI.zdm = { m: {}, t: {} }; UI.slackJoin = null; C.slackAs = null; C.zdSt = {}; C.zdStErr = '';
   UI.cr = { list: [], dir: null, note: '', err: '', q: '', busy: false };
   C.identityVerified = false; C.me = null;
   localStorage.removeItem(SESS);
@@ -475,7 +474,7 @@ function slackSuggestions(t) {
 
 /* ---------- estado derivado ---------- */
 function derivedStatus(t) {
-  if (t.zdClosed) return 'Cerrado';
+  if (!zdOpen(t)) return 'Cerrado';
   if (t.zdStatus === 'hold') return 'En espera';
   if (t.zdStatus === 'pending') return 'Esperando cliente';
   const c = (C.comments[t.id] || []).filter(c => c.public);
@@ -483,7 +482,7 @@ function derivedStatus(t) {
   if (!last) return 'En Inference';
   return last.side === 'cliente' ? 'En Inference' : 'Esperando cliente';
 }
-const statusOf = t => t.internal || aiStatus(t) || derivedStatus(t);
+const statusOf = t => !zdOpen(t) ? 'Cerrado' : t.internal || aiStatus(t) || derivedStatus(t);
 function openSteps(t) { return (t.steps || []).filter(s => !s.done); }
 function nextStep(t) {
   const a = openSteps(t);
@@ -711,6 +710,7 @@ async function syncZendesk(forceSlack = false) {
       if (!String(id).startsWith('slack:') && !isSlackOnlyRecord(ticket) && !seen.has(String(id)) && !ticket.zdClosed) jobs.push([id, true]);
     }
     await pool(jobs, 3, ([id, notify]) => refreshTicket(id, notify));
+    await checkZdStatus();
     S.lastSync = Date.now(); setSync('', '');
   } catch (e) {
     if (!isAdmin()) C.zendeskTicketIds = [];
@@ -821,8 +821,8 @@ async function syncSlack(force = false) {
       C.slackUserToken = ch.userToken === true; C.slackUserErr = ch.userError || '';
       if (!/^6\./.test(ch.workerVersion || '')) {
         UI.slackErr = ch.workerVersion
-          ? `La URL configurada responde con Worker ${ch.workerVersion}. Despliega el Worker v6.7.0 para separar las cuentas PM Hub de las identidades Slack; conserva los tokens y la configuración actual.`
-          : 'El Worker no informa su versión. Despliega worker.js v6.7.0; conserva los tokens y la configuración actual.';
+          ? `La URL configurada responde con Worker ${ch.workerVersion}. Despliega el Worker v6.7.2 para separar las cuentas PM Hub de las identidades Slack; conserva los tokens y la configuración actual.`
+          : 'El Worker no informa su versión. Despliega worker.js v6.7.2; conserva los tokens y la configuración actual.';
       } else UI.slackErr = '';
 
       autoLink();
@@ -1384,7 +1384,7 @@ function calEvents(f) {
 }
 
 /* ---------- Horas por cliente ---------- */
-const REP_STATES = [['En producción', '#2e9e5b'], ['En desarrollo', '#f08c00'], ['En evaluación', '#e6c200'], ['Bloqueado', '#d64545'], ['Cerrado', '#7d8791'], ['Finalizado', '#7a4fd1']];
+const REP_STATES = [['En producción', '#2e9e5b'], ['En desarrollo', '#f08c00'], ['En evaluación', '#e6c200'], ['Bloqueado', '#d64545'], ['Cerrado', '#7d8791'], ['Finalizado', '#7a4fd1'], ['Cancelado', '#8d6e63']];
 const repColor = s => (REP_STATES.find(x => x[0] === s) || [0, '#999'])[1];
 const repOf = t => {
   t.rep = t.rep || { estado: '', area: '', resp: '', hEst: '', hours: {}, timeEntries: [], sit: '', next: '' };
@@ -1402,13 +1402,14 @@ const repHasHours = r => !!(r && ((Array.isArray(r.timeEntries) && r.timeEntries
 function packRep(t) {
   const r = repOf(t), d = repDerived(t);
   const man = Object.fromEntries(['estado', 'area', 'resp', 'hEst', 'sit', 'next'].filter(k => r[k]).map(k => [k, r[k]]));   // lo escrito a mano, por si el ticket se reabre
-  return JSON.parse(JSON.stringify({ man, estado: r.estado || '', area: r.area || d.area || '', resp: r.resp || d.resp || '', hEst: repHoursEst(t), hours: r.hours || {}, timeEntries: r.timeEntries || [], sit: trunc(r.sit || d.sit || '', 600), next: trunc(r.next || d.next || '', 600) }));
+  return JSON.parse(JSON.stringify({ man, estado: r.estado || '', area: r.area || d.area || '', resp: r.resp || d.resp || '', hEst: repHoursEst(t), ...(r.count ? { count: r.count } : {}), hours: r.hours || {}, timeEntries: r.timeEntries || [], sit: trunc(r.sit || d.sit || '', 600), next: trunc(r.next || d.next || '', 600) }));
 }
 /* Une dos registros de horas del mismo ticket sin contar dos veces la misma entrada. */
 function joinRep(a, b) {
   const x = { ...blankRep(), ...(a || {}) }, y = b || {}, have = new Set((x.timeEntries || []).map(e => String(e.id)));
   const out = { ...x };
   for (const k of ['estado', 'area', 'resp', 'hEst', 'sit', 'next']) if (out[k] === '' || out[k] == null) out[k] = y[k] ?? '';
+  if (!out.count && y.count) out.count = y.count;
   out.hours = { ...(y.hours || {}), ...(x.hours || {}) };
   out.timeEntries = [...(x.timeEntries || []), ...(Array.isArray(y.timeEntries) ? y.timeEntries : []).filter(e => e && !have.has(String(e.id)))];
   return JSON.parse(JSON.stringify(out));
@@ -1417,7 +1418,7 @@ function joinRep(a, b) {
 function restoreKept(t) {
   if (!t || !isAdmin()) return;
   const row = keptRow(t.id); if (!row || !row.rep) return;
-  const { man, ...rep } = row.rep, back = man ? { ...blankRep(), ...man, hours: rep.hours, timeEntries: rep.timeEntries } : rep;
+  const { man, ...rep } = row.rep, back = man ? { ...blankRep(), ...man, hours: rep.hours, timeEntries: rep.timeEntries, ...(rep.count ? { count: rep.count } : {}) } : rep;
   if (REP_CLOSED.includes(back.estado)) back.estado = '';
   t.rep = joinRep(t.rep, back); delete row.rep; row.rec = 1;
 }
@@ -1427,9 +1428,9 @@ function closedRecords() {
   return [...ids].map(id => {
     const row = rows.get(id) || {}, z = UI.zdm.t[id] || null, form = z ? (C.forms.find(f => String(f.id) === String(z.ticket_form_id)) || {}).name || '' : '';
     return {
-      id, closedRec: true, tracked: !!row.id, subject: (z && z.subject) || row.title || '(sin asunto)', client: (z && clientFrom(z)) || row.client || '',
+      id, closedRec: true, cancelled: !!row.cancel, tracked: !!row.id, subject: (z && z.subject) || row.title || '(sin asunto)', client: (z && clientFrom(z)) || row.client || '',
       type: z ? typeOf(form, z.subject) : row.type || (S.archive.find(a => String(a.id) === id) || {}).type || 'otro',
-      createdAt: (z && z.created_at) || row.created || '', closedAt: (z && z.solved_at) || row.closed || '', zdClosed: true, zdStatus: (z && z.status) || row.zd || 'closed',
+      createdAt: (z && z.created_at) || row.created || '', closedAt: (z && z.solved_at) || row.solved || row.closed || '', zdClosed: true, zdStatus: (z && z.status) || row.zd || 'closed',
       fields: (z && z.custom_fields) || [], assigneeId: z && z.assignee_id, requesterId: z && z.requester_id, _who: row.who || (z && C.users[z.assignee_id] && C.users[z.assignee_id].name) || '',
       steps: [], reminders: [], plan: [], meetings: [], tags: [], rep: row.rep || blankRep()
     };
@@ -1457,11 +1458,37 @@ const cfgOf = c => {
 const fmtH = n => `${(Math.round((+n || 0) * 100) / 100).toFixed(2).replace(/\.?0+$/, '')}`.replace('.', ',') + ' h';
 function timeEntriesOf(t) { return repOf(t).timeEntries; }
 function timeEntryMonth(x) { return String(x.period || String(x.date || '').slice(0, 7)); }
-function ticketHoursUsed(t, month) {
-  const r = t.rep || {};
-  const manual = Math.max(0, Number((r.hours || {})[month]) || 0);
-  const logged = (Array.isArray(r.timeEntries) ? r.timeEntries : []).filter(x => timeEntryMonth(x) === String(month)).reduce((sum, x) => sum + Math.max(0, Number(x.hours) || 0), 0);
-  return Math.round((manual + logged) * 100) / 100;
+/* Horas registradas por mes, tal como se escribieron. */
+function hoursByMonth(t) {
+  const r = t.rep || {}, m = new Map(), add = (k, h) => { h = Math.max(0, Number(h) || 0); if (h && /^\d{4}-\d{2}$/.test(k)) m.set(k, Math.round(((m.get(k) || 0) + h) * 100) / 100); };
+  Object.entries(r.hours || {}).forEach(([k, h]) => add(k, h));
+  (Array.isArray(r.timeEntries) ? r.timeEntries : []).forEach(x => add(timeEntryMonth(x), x.hours));
+  return m;
+}
+/* Mes de cierre que recibe las horas de los meses anteriores. Solo ocurre si el ticket se cerró
+   sin horas propias en ese mes; si las tiene, cada mes cuenta únicamente las suyas. */
+function closeShift(t, by = hoursByMonth(t)) {
+  if (!by.size || t.zdStatus === 'deleted' || !recClosed(t)) return '';
+  const end = closedDayKnown(t).slice(0, 7);
+  return end && !by.has(end) && [...by.keys()].some(k => k < end) ? end : '';
+}
+/* Mes en el que cuentan las horas registradas en el periodo p. */
+const countedMonth = (p, shift) => shift && p < shift ? shift : p;
+const countOf = t => (t.rep && t.rep.count) || null;
+const noCount = t => !!(countOf(t) && countOf(t).off);
+/* Lo que suma a los totales y a la bolsa. Si se marcó «No cuenta», las horas se conservan pero no suman. */
+const ticketHoursUsed = (t, month) => noCount(t) ? 0 : ticketHoursRaw(t, month);
+function ticketHoursRaw(t, month) {
+  const by = hoursByMonth(t), shift = closeShift(t, by); let n = 0;
+  by.forEach((h, k) => { if (countedMonth(k, shift) === String(month)) n += h; });
+  return Math.round(n * 100) / 100;
+}
+const monthName = m => new Date(m + '-01T00:00:00').toLocaleDateString('es-PE', { month: 'long', year: 'numeric' });
+/* Explica en pantalla las horas que cambiaron de mes por el cierre. */
+function shiftNote(t, month) {
+  const by = hoursByMonth(t), shift = closeShift(t, by); if (!shift) return '';
+  if (month === shift) return 'Horas de ' + [...by.keys()].filter(k => k < shift).sort().map(monthName).join(' y ') + ', cuentan en el mes de cierre';
+  return month < shift && by.has(month) ? `${fmtH(by.get(month))} de este mes cuentan en ${monthName(shift)}, mes de cierre` : '';
 }
 function hourRecords() {
   const records = new Map();
@@ -1527,6 +1554,8 @@ function repDerived(t) {
 }
 function repEstado(t) {
   const r = t.rep && t.rep.estado;
+  // Cerrado en Zendesk: un «En desarrollo» puesto antes ya no aplica.
+  if (zdGone(t) && !REP_CLOSED.includes(r) && (r !== 'En producción' || cancelOf(t))) return cancelOf(t) ? 'Cancelado' : 'Finalizado';
   if (r) return r;
   if (t.manualStatus) return 'En evaluación';
   const st = statusOf(t), td = isoDay(new Date());
@@ -1547,13 +1576,17 @@ function statusClients() {
   return [...new Map(names.map(x => [norm(x), x])).values()].sort((a, b) => a.localeCompare(b, 'es'));
 }
 /* ---------- requerimientos de un mes: abiertos y cerrados ---------- */
-const REP_CLOSED = ['Cerrado', 'Finalizado'];
+const REP_CLOSED = ['Cerrado', 'Finalizado', 'Cancelado'];
 const dayOf = v => { if (!v) return ''; if (/^\d{4}-\d{2}-\d{2}$/.test(String(v))) return String(v); const d = new Date(v); return isNaN(d) ? '' : isoDay(d); };
-const recClosed = t => !!(t.closedRec || !zdOpen(t) || slackDone(t) || REP_CLOSED.includes(repEstado(t)));
+const recClosed = t => !!(zdGone(t) || slackDone(t) || REP_CLOSED.includes(repEstado(t)));
+/* Día de cierre real; vacío si solo se podría suponer. */
+function closedDayKnown(t) {
+  const z = UI.zdm.t[String(t.id)], x = linkedZd(t) || zdStateOf(t.id);
+  return dayOf((z && z.solved_at) || (zdStDone(x) && x.solved_at) || t.closedAt || (!zdOpen(t) ? t.updatedAt : '') || (t.rep && t.rep.closedOn));
+}
 function recClosedDay(t) {
   if (!recClosed(t)) return '';
-  const z = UI.zdm.t[String(t.id)];
-  return dayOf((z && z.solved_at) || t.closedAt || (t.zdClosed ? t.updatedAt : '') || t.updatedAtAudit || t.updatedAt || t.createdAt);
+  return closedDayKnown(t) || dayOf(t.updatedAtAudit || t.updatedAt || t.createdAt);
 }
 const recSource = t => t.manualStatus ? (t.slackRef ? 'slackx' : 'manual') : isSlackOnlyRecord(t) ? 'slack' : 'zendesk';
 const SRC_LABEL = { zendesk: 'Zendesk', slack: 'Solo Slack', slackx: 'Slack sin acceso', manual: 'Manual' };
@@ -1561,26 +1594,26 @@ const SRC_LABEL = { zendesk: 'Zendesk', slack: 'Solo Slack', slackx: 'Slack sin 
 function monthRecords(m) {
   const ini = m + '-01', fin = ymEnd(m), out = [];
   for (const t of hourRecords()) {
-    const used = ticketHoursUsed(t, m), made = dayOf(t.createdAt), closed = recClosed(t), end = closed ? recClosedDay(t) : '';
-    if (!used) {
+    const raw = ticketHoursRaw(t, m), off = noCount(t), used = off ? 0 : raw, made = dayOf(t.createdAt), closed = recClosed(t), end = closed ? recClosedDay(t) : '';
+    if (!raw) {
       if (t.zdStatus === 'deleted' || (isSlackOnlyRecord(t) && t.slackOnlyActive === false && !slackDone(t))) continue;
       if ((made && made > fin) || (closed && end && end < ini)) continue;
     }
     const est = parseFloat(repHoursEst(t));
-    // Si se cerró después del mes consultado, en ese mes todavía estaba abierto.
-    out.push({ t, used, est: Number.isFinite(est) ? est : null, type: TYPES[kindOf(t)] ? kindOf(t) : 'otro', src: recSource(t), closed: closed && (!end || end <= fin), end: end && end <= fin ? end : '' });
+    // El estado es siempre el actual; la fecha de cierre se ve al lado aunque sea de un mes posterior.
+    out.push({ t, used, raw, off, est: Number.isFinite(est) ? est : null, type: TYPES[kindOf(t)] ? kindOf(t) : 'otro', src: recSource(t), closed, cancel: closed && cancelOf(t), end });
   }
   return out;
 }
 const recFilter = (cl, s = UI.st) => x => (cl === '*' || (cl === '__none__' ? !x.t.client : norm(x.t.client) === norm(cl)))
-  && (s.show === 'all' || (s.show === 'closed') === x.closed) && (!s.src || (s.src === 'slack' ? /^slack/.test(x.src) : x.src === s.src)) && (!s.types.length || s.types.includes(x.type));
+  && (s.show === 'all' || (s.show === 'cancel' ? x.cancel : s.show === 'off' ? x.off : (s.show === 'closed') === x.closed)) && (!s.src || (s.src === 'slack' ? /^slack/.test(x.src) : x.src === s.src)) && (!s.types.length || s.types.includes(x.type));
 const stClientSel = () => { const c = UI.st.client; return !c ? '*' : ['*', '__none__'].includes(c) ? c : statusClients().find(x => norm(x) === norm(c)) || c; };
 function statusList() {
   const cl = stClientSel(), list = monthRecords(UI.st.month).filter(recFilter(cl)).map(x => x.t);
   return { cl, list: list.sort((a, b) => String(a.ticketNo || a.id).localeCompare(String(b.ticketNo || b.id), 'es', { numeric: true, sensitivity: 'base' })) };
 }
 /* Lee de Zendesk los tickets cerrados desde el inicio del mes, aunque ya no estén en la plataforma. */
-async function zdMonthLoad(m, force = false) {
+async function zdMonthLoad(m, force = false, prev = true) {
   const st = UI.zdm.m[m] || (UI.zdm.m[m] = { at: 0, busy: false, err: '', n: 0, more: false, rec: 0 });
   if (st.busy || !configured() || !session() || (!force && Date.now() - st.at < (st.err ? 60000 : 600000))) return;
   if (C.health && !C.health.zendesk) return;
@@ -1597,10 +1630,20 @@ async function zdMonthLoad(m, force = false) {
     if (UI.zdm.m[m] !== st) return;   // cambió la sesión mientras se leía
     Object.assign(UI.zdm.t, got); Object.assign(C.users, users);
     Object.assign(st, { n, more });
+    keepSolved();
     st.rec += await recoverHours(m);
+    // Un cierre de fin de mes pudo detectarse días después: se confirma con el mes anterior.
+    if (prev && closedRecords().some(t => !UI.zdm.t[t.id] && !(keptRow(t.id) || {}).solved && closeShift(t) === m)) await zdMonthLoad(ymAdd(m, -1), force, false);
     checkHourPackAlerts();
-  } catch (e) { st.err = e.status === 404 ? 'publica también el worker.js v6.7.0' : e.message; }
+  } catch (e) { st.err = e.status === 404 ? 'publica también el worker.js v6.7.2' : e.message; }
   st.at = Date.now(); st.busy = false; softRender();
+}
+/* Guarda la fecha de cierre real de Zendesk en la ficha, para que las horas caigan en el mismo mes en todos los equipos. */
+function keepSolved() {
+  if (!isAdmin()) return;
+  let n = 0;
+  for (const x of S.kpiItems || []) { const z = x.kind === '_ticket' && !S.tickets[x.ticketId] ? UI.zdm.t[x.ticketId] : null; if (z && z.solved_at && x.solved !== z.solved_at) { x.solved = z.solved_at; n++; } if (z && !x.cancel && zdCancelled({ id: x.ticketId, fields: z.custom_fields })) { x.cancel = true; n++; } }
+  if (n) save(900, 'status');
 }
 /* Los tickets que se quitaron antes de esta versión no guardaron sus horas: se buscan en las versiones de Supabase. */
 async function recoverHours(m) {
@@ -2412,7 +2455,39 @@ function entregaCell(t) {
 function findDash(id) { for (const f of S.folders) for (const d of f.dashboards) if (d.id === id) return d; return null; }
 const agentsList = () => [...new Set(Object.values(S.tickets).map(t => t.assigneeId).filter(Boolean))].map(id => [String(id), (C.users[id] && C.users[id].name) || 'Agente ' + id]).sort((a, b) => a[1].localeCompare(b[1]));
 const filtersActive = f => !!(f && ((f.types && f.types.length) || f.status || f.client || f.owner || f.slack || f.tech || f.zd || f.agent || f.chan || f.attention || f.q || f.area || f.who));
-const zdOpen = t => !(t.zdClosed || ['solved', 'closed', 'deleted'].includes(t.zdStatus));
+/* «Cancelado» no existe como estado base de Zendesk: llega como estado personalizado o como opción de un campo de estado. */
+const isCancelLabel = v => /^(cancelad|cancelled|canceled|anulad|desestimad|descartad)/.test(norm(v || '').trim());
+let CANCEL_OPTS = { src: null, set: new Set() };
+function cancelOpts() {
+  if (CANCEL_OPTS.src !== C.fields) CANCEL_OPTS = { src: C.fields, set: new Set((C.fields || []).filter(f => /estado|status|situacion|etapa|fase/.test(norm(f.title))).flatMap(f => (f.options || []).filter(o => isCancelLabel(o.name)).map(o => f.id + ':' + o.value))) };
+  return CANCEL_OPTS.set;
+}
+const zdStateOf = id => (C.zdSt || {})[String(id)] || null;
+function zdCancelled(t) {
+  const st = zdStateOf(t.id), z = UI.zdm.t[String(t.id)], opts = cancelOpts();
+  return !!(t.cancelled || isCancelLabel(st ? st.name : z && z.state) || (opts.size && (t.fields || []).some(c => c.value && opts.has(c.id + ':' + c.value))));
+}
+const zdOpen = t => !(t.zdClosed || ['solved', 'closed', 'deleted'].includes(t.zdStatus) || zdCancelled(t));
+/* Un registro manual con número de ticket sigue el estado de ese ticket en Zendesk, si el cliente coincide. */
+function linkedZd(t) {
+  if (!t.manualStatus || !/^\d+$/.test(String(t.ticketNo || ''))) return null;
+  const x = zdStateOf(t.ticketNo); return x && (!x.client || norm(x.client) === norm(t.client)) ? x : null;
+}
+const zdStDone = x => !!x && (['solved', 'closed'].includes(x.status) || isCancelLabel(x.name));
+const zdGone = t => !!(t.closedRec || !zdOpen(t) || zdStDone(linkedZd(t)));
+const cancelOf = t => !!(zdCancelled(t) || isCancelLabel((linkedZd(t) || {}).name) || (t.rep && t.rep.estado === 'Cancelado'));
+/* Pregunta a Zendesk el estado actual de todo lo que la plataforma muestra abierto. No depende del buscador ni de leer los comentarios. */
+async function checkZdStatus() {
+  const ids = [...new Set([...Object.values(S.tickets).filter(t => !isSlackOnlyRecord(t)).map(t => String(t.id)), ...(S.statusManual || []).map(t => String(t.ticketNo || ''))])].filter(x => /^\d{1,15}$/.test(x)), got = {};
+  C.zdStErr = '';
+  try { for (let i = 0; i < ids.length; i += 100) Object.assign(got, (await api('/zd/status?ids=' + ids.slice(i, i + 100).join(','))).tickets || {}); }
+  catch (e) { C.zdStErr = e.status === 404 ? 'publica también el worker.js v6.7.2' : e.message; }
+  C.zdSt = { ...(C.zdSt || {}), ...got };
+  for (const [id, x] of Object.entries(got)) {
+    const t = S.tickets[id]; if (!t) continue;
+    t.zdStatus = x.status; t.zdClosed = ['solved', 'closed', 'deleted'].includes(x.status); t.readyToClose = !zdOpen(t) || !!t.slackArchived;
+  }
+}
 const showTicket = t => !S.settings.purgeClosed || (zdOpen(t) && statusOf(t) !== 'Cerrado');   // «solo abiertos»: lo cerrado en Zendesk no se muestra ni cuenta, aunque aún no se haya limpiado
 function filterTickets(f, includeSlackOnly = true) {
   return Object.values(S.tickets).filter(t => {
@@ -3219,11 +3294,12 @@ function timeEntryModal(id) {
   const month = UI.st.month || isoDay(new Date()).slice(0, 7);
   const today = isoDay(new Date());
   const defaultDate = today.slice(0, 7) === month ? today : `${month}-01`;
-  const entries = timeEntriesOf(t).filter(x => timeEntryMonth(x) === month).slice().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-  const total = ticketHoursUsed(t, month);
+  const shift = closeShift(t), note = shiftNote(t, month);
+  const entries = timeEntriesOf(t).filter(x => timeEntryMonth(x) === month || countedMonth(timeEntryMonth(x), shift) === month).slice().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  const total = ticketHoursRaw(t, month);
   openModal(`<div class="hour-entry-modal">
     <div class="row sp"><div><h2>Registrar horas · ${esc(t.client || 'Sin cliente')}</h2><p class="muted sm">${esc(t.subject || ('Ticket #' + t.id))} · Periodo ${esc(month)}</p></div><button class="ibtn" data-act="closeModal" aria-label="Cerrar">${ic('x',18)}</button></div>
-    <div class="hour-entry-total"><span>Consumo acumulado de este requerimiento</span><b>${fmtH(total)}</b></div>
+    <div class="hour-entry-total"><span>Consumo acumulado de este requerimiento</span><b>${fmtH(total)}</b></div>${noCount(t) ? `<p class="muted sm">Estas horas no suman a la bolsa: ${esc(countOf(t).why)}</p>` : ''}${note ? `<p class="muted sm">${esc(note)}. Si registras horas en ${esc(monthName(shift))}, cada mes contará solo las suyas.</p>` : ''}
     <div class="create-user-grid">
       <label class="lb">Fecha de inicio<input type="date" id="te_date" value="${esc(defaultDate)}" max="${esc(today)}" required></label>
       <label class="lb">Fecha fin<input type="date" id="te_date_end" value="${esc(defaultDate)}" min="${esc(defaultDate)}" max="${esc(today)}" required></label>
@@ -3278,13 +3354,40 @@ const hrRef = t => {
   if (!t.closedRec && !t.manualStatus && canOpenTicket(t.id)) return `<a href="#" data-act="openTicket" data-id="${esc(t.id)}"><b>${esc(ref)}</b></a>`;
   return t.closedRec && url ? `<a href="${esc(url)}" target="_blank" rel="noopener" title="Abrir en Zendesk"><b>${esc(ref)}</b></a>` : `<b>${esc(ref)}</b>`;
 };
+/* Botón al lado de cada requerimiento: decide si sus horas suman a la bolsa y guarda el motivo. */
+function countCell(t) {
+  const c = countOf(t), off = noCount(t), can = t.closedRec ? isAdmin() : canEditModule('status'), l = off ? 'No cuenta' : 'Cuenta';
+  return `${can ? `<button class="btn sm hr-count ${off ? 'off' : ''}" data-act="countOpen" data-id="${esc(t.id)}" title="Decidir si sus horas cuentan">${l}</button>` : `<span class="pill ${off ? 'p-red' : 'p-green'}">${l}</span>`}${c && c.why ? `<div class="muted xs hr-why" title="${esc(prettyUser(c.by || ''))}${c.at ? ' · ' + esc(fmtTS(c.at)) : ''}">${esc(c.why)}</div>` : ''}`;
+}
+function countModal(id) {
+  const t = statusRecordById(id); if (!t) return toast('No se encontró el ticket o requerimiento.', 'err');
+  const c = countOf(t) || {}, h = ticketHoursRaw(t, UI.st.month);
+  openModal(`<div class="row sp"><div><h2>¿Cuentan sus horas?</h2><p class="muted sm">${esc(t.subject || '')} · ${esc(t.client || 'Sin cliente')}${cancelOf(t) ? ' · Cancelado' : ''} · ${fmtH(h)} en ${esc(monthName(UI.st.month))}</p></div><button class="ibtn" data-act="closeModal" aria-label="Cerrar">${ic('x', 18)}</button></div>
+    <label class="row" style="margin-top:12px"><input type="radio" name="ct_on" value="1" ${c.off ? '' : 'checked'}> Sí, suman a la bolsa del cliente</label>
+    <label class="row" style="margin-top:8px"><input type="radio" name="ct_on" value="0" ${c.off ? 'checked' : ''}> No cuentan. Se conservan, pero no suman en ningún mes</label>
+    <label class="lb" style="margin-top:12px">Motivo<textarea id="ct_why" rows="3" maxlength="300" placeholder="Ej. Se canceló, pero ya se había hecho el análisis">${esc(c.why || '')}</textarea></label>
+    <div class="row sp" style="margin-top:14px"><span class="muted sm">Quedará firmado con tu usuario.</span><button class="btn pri" data-act="countSave" data-id="${esc(id)}">${ic('check', 14)} Guardar</button></div>`);
+}
+const COUNT_ACT = {
+  countOpen: d => canEditModule('status') ? countModal(d.id) : toast('No tienes permiso para cambiar las horas.', 'err'),
+  countSave: d => {
+    if (!canEditModule('status')) return toast('No tienes permiso para cambiar las horas.', 'err');
+    const off = (document.querySelector('[name=ct_on]:checked') || {}).value === '0', why = String(($('#ct_why') || {}).value || '').trim();
+    const old = statusRecordById(d.id); if (!old) return toast('No se encontró el ticket o requerimiento.', 'err');
+    if (!why && (off || cancelOf(old) || noCount(old))) return toast('Escribe el motivo.', 'err');
+    const t = statusRecordForEdit(d.id); if (!t) return;
+    const r = repOf(t); if (!off && !why) delete r.count; else r.count = { off, why: why.slice(0, 300), by: meName(), at: Date.now() };
+    auditTicket(t, off ? 'Marcó que sus horas no cuentan' : 'Marcó que sus horas cuentan', why.slice(0, 180));
+    save(900, 'status'); closeModal(); checkHourPackAlerts(); render(); toast(off ? 'Sus horas ya no suman a la bolsa.' : 'Sus horas suman a la bolsa.');
+  }
+};
 function hrTabs() {
   const b = (k, l) => `<button class="${(UI.st.tab === 'report' ? 'report' : 'hours') === k ? 'on' : ''}" data-act="stTab" data-t="${k}">${l}</button>`;
   return `<div class="tk-tabs hr-tabs noprint">${b('hours', 'Horas del mes')}${b('report', 'Reporte de avance')}</div>`;
 }
 function hrFilters(clients, cl) {
   const s = UI.st, base = monthRecords(s.month).filter(recFilter(cl, { ...s, types: [] })), types = Object.keys(TYPES).filter(k => s.types.includes(k) || base.some(x => x.type === k));
-  const show = [['all', 'Abiertos y cerrados'], ['open', 'Abiertos'], ['closed', 'Cerrados']];
+  const show = [['all', 'Abiertos y cerrados'], ['open', 'Abiertos'], ['closed', 'Cerrados'], ['cancel', 'Cancelados'], ['off', 'No cuentan']];
   return `<div class="fbar noprint hr-filters">
     <select data-ch="stSel" data-k="client" aria-label="Cliente">${[['*', 'Todos los clientes'], ...clients.map(c => [c, c]), ['__none__', 'Sin cliente']].map(([v, l]) => `<option value="${esc(v)}" ${v === cl ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
     <span class="hr-month"><button class="ibtn" data-act="stMonth" data-n="-1" aria-label="Mes anterior">‹</button><input type="month" data-ch="stSel" data-k="month" value="${esc(s.month)}" aria-label="Mes"><button class="ibtn" data-act="stMonth" data-n="1" aria-label="Mes siguiente">›</button></span>
@@ -3295,6 +3398,7 @@ function hrFilters(clients, cl) {
 function hrNote(m) {
   const z = UI.zdm.m[m];
   if (C.health && !C.health.zendesk) return '';
+  if (C.zdStErr) return `<div class="login-err noprint row sp"><span>No se pudo comprobar en Zendesk qué tickets siguen abiertos: ${esc(C.zdStErr)}.</span><button class="btn sm" data-act="stReload">${ic('refresh', 12)} Volver a leer</button></div>`;
   const btn = `<button class="btn sm" data-act="stReload" ${z && z.busy ? 'disabled' : ''}>${ic('refresh', 12)} Volver a leer</button>`;
   if (z && z.err) return `<div class="login-err noprint row sp"><span>No se pudieron leer los tickets cerrados de Zendesk: ${esc(z.err)}. Se muestran los que PM Hub conserva.</span>${btn}</div>`;
   if (!z || z.busy || !z.at) return `<div class="muted sm noprint hr-note">Leyendo los tickets cerrados del mes en Zendesk…</div>`;
@@ -3316,26 +3420,27 @@ function hoursView() {
   const bags = per.filter(p => p.pack && p.pack.bag > 0), bag = bags.reduce((n, p) => n + p.pack.bag, 0), bagUsed = bags.reduce((n, p) => n + p.pack.used, 0), left = bag - bagUsed;
   const mLabel = new Date(m + '-01T00:00:00').toLocaleDateString('es-PE', { month: 'long', year: 'numeric' }), title = cl === '*' ? 'Todos los clientes' : cl === '__none__' ? 'Sin cliente' : cl;
   const tile = (n, l, d = '', cls = '') => `<div class="hr-tile ${cls}"><span>${l}</span><b>${n}</b><small>${d}</small></div>`;
+  const offs = rows.filter(x => x.off && x.raw), offH = sum(offs, 'raw');
   const pct = n => used ? Math.round(n / used * 100) : 0;
   const typeRows = types.map(k => { const a = rows.filter(x => x.type === k), h = sum(a, 'used'), c = a.filter(x => x.closed).length, sl = a.filter(x => /^slack/.test(x.src)).length; return `<tr><td>${tagT(k)} ${esc(TYPES[k])}${sl ? `<div class="muted xs">${sl} solo en Slack</div>` : ''}</td><td class="num">${a.length - c}</td><td class="num">${c}</td><td class="num">${hrNum(sum(a, 'est'))}</td><td class="num"><b>${hrNum(h)}</b></td><td class="hr-share"><span class="hr-bar"><i class="t-${k}" style="width:${pct(h)}%"></i></span>${pct(h)} %</td></tr>`; }).join('');
   const packPill = p => !p.pack || !p.pack.bag ? '<span class="muted">Sin bolsa</span>' : `<span class="pill ${{ bad: 'p-red', warning: 'p-cliente', good: 'p-green' }[p.pack.tone] || 'p-grey'}">${esc(p.pack.label)}</span>`;
   const clientRows = per.map(p => `<tr class="click" data-act="stClient" data-c="${esc(p.c || '__none__')}"><td><b>${esc(p.c || 'Sin cliente')}</b><div class="muted xs">Abiertos: ${p.a.filter(x => !x.closed).length} · Cerrados: ${p.a.filter(x => x.closed).length}</div></td>${types.map(k => { const a = p.a.filter(x => x.type === k); return `<td class="num">${a.length ? `${hrNum(sum(a, 'used'))}<div class="muted xs">${a.length} req.</div>` : '<span class="muted">—</span>'}</td>`; }).join('')}<td class="num"><b>${hrNum(p.used)}</b></td><td class="num">${p.pack && p.pack.bag ? fmtH(p.pack.bag) : '—'}</td><td class="num">${p.pack && p.pack.bag ? `<span class="${p.pack.remaining < 0 ? 'hr-neg' : ''}">${fmtH(p.pack.remaining)}</span>` : '—'}</td><td>${packPill(p)}</td></tr>`).join('');
   const list = rows.slice().sort((a, b) => b.used - a.used || a.closed - b.closed || String(a.t.client || '').localeCompare(String(b.t.client || ''), 'es') || String(b.t.id).localeCompare(String(a.t.id), 'es', { numeric: true }));
-  const detail = list.map(({ t, used: h, est: e, type, src, closed: c, end }) => `<tr><td class="nw">${hrRef(t)}<div class="muted xs">${SRC_LABEL[src]}</div></td><td>${esc(tplVars(t).asunto || t.subject)}${one ? '' : `<div class="muted xs">${esc(t.client || 'Sin cliente')}</div>`}</td><td>${tagT(type)}</td><td><span class="pill ${c ? 'p-grey' : 'p-green'}">${c ? 'Cerrado' : 'Abierto'}</span>${c ? (end ? `<div class="muted xs">${esc(end.split('-').reverse().join('/'))}</div>` : '') : `<div class="muted xs">${esc(repEstado(t))}</div>`}</td><td class="num">${e === null ? '<span class="muted">Por definir</span>' : fmtH(e)}</td><td class="num"><b>${hrNum(h)}</b></td><td class="noprint">${(t.closedRec ? isAdmin() : edit) ? `<button class="ibtn" data-act="timeEntryAdd" data-id="${esc(t.id)}" title="Ver o registrar horas" aria-label="Ver o registrar horas">${ic('clock', 14)}</button>` : ''}${edit && t.manualStatus ? `<button class="ibtn" data-act="statusManualEdit" data-id="${esc(t.id)}" title="Editar registro" aria-label="Editar registro">${ic('edit', 14)}</button>` : ''}</td></tr>`).join('');
+  const detail = list.map(({ t, raw, off, cancel, est: e, type, src, closed: c, end }) => `<tr><td class="nw">${hrRef(t)}<div class="muted xs">${SRC_LABEL[src]}</div></td><td>${esc(tplVars(t).asunto || t.subject)}${one ? '' : `<div class="muted xs">${esc(t.client || 'Sin cliente')}</div>`}</td><td>${tagT(type)}</td><td><span class="pill ${c ? 'p-grey' : 'p-green'}">${cancel ? 'Cancelado' : c ? 'Cerrado' : 'Abierto'}</span>${c ? (end ? `<div class="muted xs">${esc(end.split('-').reverse().join('/'))}</div>` : '') : `<div class="muted xs">${esc(repEstado(t))}</div>`}</td><td class="num">${e === null ? '<span class="muted">Por definir</span>' : fmtH(e)}</td><td class="num">${off ? `<s class="muted">${hrNum(raw)}</s>` : `<b>${hrNum(raw)}</b>`}${shiftNote(t, m) ? `<div class="muted xs">${esc(shiftNote(t, m))}</div>` : ''}</td><td>${countCell(t)}</td><td class="noprint">${(t.closedRec ? isAdmin() : edit) ? `<button class="ibtn" data-act="timeEntryAdd" data-id="${esc(t.id)}" title="Ver o registrar horas" aria-label="Ver o registrar horas">${ic('clock', 14)}</button>` : ''}${edit && t.manualStatus ? `<button class="ibtn" data-act="statusManualEdit" data-id="${esc(t.id)}" title="Editar registro" aria-label="Editar registro">${ic('edit', 14)}</button>` : ''}</td></tr>`).join('');
   return `<div class="page wide-page hr-page">
     <div class="section-head"><div><h1>Horas por cliente</h1><p class="lead">${esc(title)} · ${esc(mLabel)}</p></div><div class="row wrap noprint">${edit ? `<button class="btn" data-act="statusManualAdd">${ic('plus', 14)} Agregar requerimiento</button>` : ''}<button class="btn" data-act="hrCsv">${ic('down', 14)} Descargar CSV</button><button class="btn" data-act="stPrint">${ic('file', 14)} Imprimir / PDF</button></div></div>
     ${hrTabs()}${hrFilters(clients, cl)}${hrNote(m)}
-    <div class="hr-tiles">${tile(fmtH(used), 'Horas consumidas', pure ? 'Todos los tipos' : 'Según los filtros elegidos')}${tile(bag ? fmtH(bag) : 'Sin configurar', 'Bolsa contratada', bag ? (one ? 'Definida en Ajustes' : `${bags.length} cliente(s) con bolsa`) : 'Se define en Ajustes')}${tile(bag ? fmtH(left) : '—', 'Saldo de la bolsa', bag ? (pure ? '' : 'Cuenta todas las horas, sin filtros') : '', bag && left < 0 ? 'bad' : '')}${tile(fmtH(est), 'Horas estimadas', 'De los requerimientos del mes')}${tile(rows.length, 'Requerimientos', `${open} abiertos · ${closed} cerrados`)}</div>
+    <div class="hr-tiles">${tile(fmtH(used), 'Horas consumidas', offs.length ? `Sin contar ${fmtH(offH)} marcadas «No cuenta»` : pure ? 'Todos los tipos' : 'Según los filtros elegidos')}${tile(bag ? fmtH(bag) : 'Sin configurar', 'Bolsa contratada', bag ? (one ? 'Definida en Ajustes' : `${bags.length} cliente(s) con bolsa`) : 'Se define en Ajustes')}${tile(bag ? fmtH(left) : '—', 'Saldo de la bolsa', bag ? (pure ? '' : 'Cuenta todas las horas, sin filtros') : '', bag && left < 0 ? 'bad' : '')}${tile(fmtH(est), 'Horas estimadas', 'De los requerimientos del mes')}${tile(rows.length, 'Requerimientos', `${open} abiertos · ${closed} cerrados`)}</div>
     ${rows.length || per.length ? '' : '<div class="empty">No hay requerimientos en este mes con estos filtros.</div>'}
     ${types.length ? `<h2>Por tipo</h2><div class="table-scroll"><table class="tb"><thead><tr><th>Tipo</th><th class="num">Abiertos</th><th class="num">Cerrados</th><th class="num">Estimadas</th><th class="num">Consumidas</th><th>Parte del total</th></tr></thead><tbody>${typeRows}</tbody></table></div>` : ''}
     ${!one && per.length ? `<h2>Por cliente</h2><div class="table-scroll"><table class="tb"><thead><tr><th>Cliente</th>${types.map(k => `<th class="num">${esc(TYPES[k])}</th>`).join('')}<th class="num">Total</th><th class="num">Bolsa</th><th class="num">Saldo</th><th>Estado de la bolsa</th></tr></thead><tbody>${clientRows}</tbody></table></div>` : ''}
-    ${rows.length ? `<h2>Requerimientos</h2><div class="table-scroll"><table class="tb"><thead><tr><th>N°</th><th>Requerimiento</th><th>Tipo</th><th>Estado</th><th class="num">Estimadas</th><th class="num">Consumidas en el mes</th><th class="noprint"></th></tr></thead><tbody>${detail}</tbody></table></div>` : ''}</div>`;
+    ${rows.length ? `<h2>Requerimientos</h2><div class="table-scroll"><table class="tb"><thead><tr><th>N°</th><th>Requerimiento</th><th>Tipo</th><th>Estado</th><th class="num">Estimadas</th><th class="num">Consumidas en el mes</th><th>¿Cuenta?</th><th class="noprint"></th></tr></thead><tbody>${detail}</tbody></table></div>` : ''}</div>`;
 }
 function hrCsv() {
   const { rows } = hoursData(); if (!rows.length) return toast('No hay requerimientos para descargar.', 'err');
   const q = v => { let x = v == null ? '' : String(v); if (typeof v !== 'number' && /^[=+\-@\t\r]/.test(x)) x = "'" + x; return `"${(typeof v === 'number' ? x.replace('.', ',') : x).replace(/"/g, '""')}"`; };
-  const head = ['Cliente', 'N°', 'Requerimiento', 'Tipo', 'Origen', 'Estado', 'Fecha de cierre', 'Horas estimadas', 'Horas consumidas ' + UI.st.month];
-  const body = rows.map(x => [x.t.client || 'Sin cliente', x.t.manualStatus ? x.t.ticketNo || '' : tRef(x.t).replace(/^#(?=\d)/, ''), x.t.subject, TYPES[x.type], SRC_LABEL[x.src], x.closed ? 'Cerrado' : 'Abierto', x.end, x.est ?? '', x.used]);
+  const head = ['Cliente', 'N°', 'Requerimiento', 'Tipo', 'Origen', 'Estado', 'Fecha de cierre', 'Horas estimadas', 'Horas consumidas ' + UI.st.month, 'Cuenta', 'Horas que no cuentan', 'Motivo'];
+  const body = rows.map(x => [x.t.client || 'Sin cliente', x.t.manualStatus ? x.t.ticketNo || '' : tRef(x.t).replace(/^#(?=\d)/, ''), x.t.subject, TYPES[x.type], SRC_LABEL[x.src], x.cancel ? 'Cancelado' : x.closed ? 'Cerrado' : 'Abierto', x.end, x.est ?? '', x.used, x.off ? 'No' : 'Sí', x.off ? x.raw : 0, (countOf(x.t) || {}).why || '']);
   download(`horas-${UI.st.month}.csv`, '\ufeff' + [head, ...body].map(r => r.map(q).join(';')).join('\r\n'), 'text/csv');
 }
 
@@ -3373,7 +3478,7 @@ function progressView() {
       <td style="white-space:nowrap">${edit || canState ? `<span class="st-dot" style="background:${repColor(est)}"></span><select class="noprint" data-ch="repField" data-id="${t.id}" data-k="estado" title="Cambiar el estado de este requerimiento"><option value="">Auto · ${esc(repEstado({ ...t, rep: { ...r, estado: '' } }))}</option>${REP_STATES.map(([n]) => `<option ${r.estado === n ? 'selected' : ''}>${n}</option>`).join('')}</select><span class="onlyprint">${esc(est)}</span>` : `<span class="st-dot" style="background:${repColor(est)}"></span>${esc(est)}`}${!t.manualStatus && allGaps(t).length ? `<div class="noprint"><span class="gap" title="${esc(allGaps(t).join(' · '))}">⚠ ${allGaps(t).length} por completar</span></div>` : ''}</td>
       <td>${edit ? `<input type="text" data-ch="repField" data-id="${t.id}" data-k="resp" value="${esc(r.resp)}" placeholder="${esc(d.resp)}">` : respHTML(t)}</td>
       <td class="num">${edit ? `<input type="number" step="0.5" min="0" data-ch="repField" data-id="${t.id}" data-k="hEst" value="${esc(r.hEst)}" placeholder="${zh === null ? 'Por definir' : zh}">` : (e === '' ? 'Por definir' : fmtH(e))}</td>
-      <td class="num">${edit ? `<input type="number" step="0.25" min="0" data-ch="repHours" data-id="${esc(t.id)}" value="${esc(r.hours[m] ?? '')}" placeholder="0" title="Ajuste manual adicional a los registros de tiempo"><div class="muted xs">Ajuste manual</div><b>${fmtH(ticketHoursUsed(t, m))} total</b>` : `${fmtH(ticketHoursUsed(t, m))}<div class="muted xs">${timeEntriesOf(t).filter(x => timeEntryMonth(x) === m).length} registro(s) de tiempo</div>`}</td>
+      <td class="num">${edit ? `<input type="number" step="0.25" min="0" data-ch="repHours" data-id="${esc(t.id)}" value="${esc(r.hours[m] ?? '')}" placeholder="0" title="Ajuste manual adicional a los registros de tiempo"><div class="muted xs">Ajuste manual</div><b>${fmtH(ticketHoursUsed(t, m))} total</b>` : `${fmtH(ticketHoursUsed(t, m))}<div class="muted xs">${timeEntriesOf(t).filter(x => countedMonth(timeEntryMonth(x), closeShift(t)) === m).length} registro(s) de tiempo</div>`}${noCount(t) ? `<div class="muted xs">No cuenta: ${esc(countOf(t).why)}</div>` : ''}${shiftNote(t, m) ? `<div class="muted xs">${esc(shiftNote(t, m))}</div>` : ''}</td>
       <td>${edit ? `<textarea rows="3" data-ch="repField" data-id="${t.id}" data-k="sit" placeholder="${esc(d.sit)}">${esc(r.sit)}</textarea>` : esc(r.sit || d.sit || '—')}</td>
       <td>${edit ? `<textarea rows="3" data-ch="repField" data-id="${t.id}" data-k="next" placeholder="${esc(d.next)}">${esc(r.next)}</textarea>` : esc(r.next || d.next || '—')}</td>
       <td class="noprint">${t.closedRec ? (isAdmin() ? `<button class="ibtn" data-act="timeEntryAdd" data-id="${esc(t.id)}" title="Ver o registrar horas">${ic('clock',14)}</button>` : '') : `${canEditModule('status') ? `<button class="ibtn" data-act="timeEntryAdd" data-id="${esc(t.id)}" title="Registrar horas de trabajo">${ic('clock',14)}</button><button class="ibtn" data-act="clientUpdateEdit" data-id="${esc(t.id)}" title="Preparar Status visible para el cliente">${ic('eye',14)}</button>` : ''}${t.manualStatus
@@ -3436,7 +3541,7 @@ function clientStatusView() {
   if (canReadSource) {
     const source = [...Object.values(S.tickets || {}), ...(S.statusManual || [])];
     records = source.filter(t => t && selected && cmp(t.client) === cmp(selected))
-      .filter(t => { const u = clientUpdateFor(t); return (!t.zdClosed && !['Cerrado','Finalizado'].includes(repEstado(t))) || !!(u && u.published); })
+      .filter(t => { const u = clientUpdateFor(t); return (zdOpen(t) && !REP_CLOSED.includes(repEstado(t))) || !!(u && u.published); })
       .map(t => {
         const u = clientUpdateFor(t), published = !!(u && u.published === true);
         return {
@@ -5354,7 +5459,7 @@ const ACT = {
     t.type = MANUAL_TYPES.includes(($('#sm_type') || {}).value) ? $('#sm_type').value : 'evo';
     const r = repOf(t);
     r.estado = String(($('#sm_state') || {}).value || 'En evaluación');
-    if (['Cerrado', 'Finalizado'].includes(r.estado)) t.closedAt = t.closedAt || Date.now(); else delete t.closedAt;
+    if (REP_CLOSED.includes(r.estado)) t.closedAt = t.closedAt || Date.now(); else delete t.closedAt;
     r.area = String(($('#sm_area') || {}).value || '').trim();
     r.resp = String(($('#sm_resp') || {}).value || '').trim();
     r.hEst = String(($('#sm_est') || {}).value || '').trim();
@@ -5396,7 +5501,7 @@ const ACT = {
   stShow: d => { UI.st.show = d.k; render(); },
   stMonth: d => { UI.st.month = ymAdd(UI.st.month, +d.n); render(); },
   stClient: d => { UI.st.client = d.c; render(); },
-  stReload: () => { zdMonthLoad(UI.st.month, true); render(); },
+  stReload: () => { zdMonthLoad(UI.st.month, true); checkZdStatus().then(softRender); render(); },
   hrCsv: () => hrCsv(),
   stEdit: () => { UI.st.edit = !UI.st.edit; render(); },
   stPrint: () => { UI.st.edit = false; render(); setTimeout(() => window.print(), 150); },
@@ -5448,7 +5553,7 @@ const ACT = {
 Object.assign(ACT, {
   myTicketsClearFilters: () => { UI.myTickets.q = ''; UI.myTickets.origin = 'all'; UI.myTickets.status = 'all'; UI.myTickets.client = 'all'; render(); },
 });
-Object.assign(ACT, {
+Object.assign(ACT, COUNT_ACT, {
   timeEntryAdd: d => timeEntryModal(d.id),
   timeEntrySave: d => {
     if (!canEditModule('status')) return toast('No tienes permiso para registrar horas.', 'err');
@@ -5577,7 +5682,8 @@ const CH = {
   repField: el => {
     const t = statusRecordForEdit(el.dataset.id); if (!t) return;
     const r = repOf(t); r[el.dataset.k] = el.value;
-    if (t.manualStatus && el.dataset.k === 'estado') { if (['Cerrado', 'Finalizado'].includes(el.value)) t.closedAt = t.closedAt || Date.now(); else delete t.closedAt; }
+    if (t.manualStatus && el.dataset.k === 'estado') { if (REP_CLOSED.includes(el.value)) t.closedAt = t.closedAt || Date.now(); else delete t.closedAt; }
+    else if (el.dataset.k === 'estado') { if (REP_CLOSED.includes(el.value)) r.closedOn = r.closedOn || isoDay(new Date()); else delete r.closedOn; }
     auditTicket(t, 'Actualizó Status', `${el.dataset.k}: ${String(el.value).slice(0,120)}`);
     save(1200); softRender();
   },
@@ -6211,7 +6317,7 @@ function keepKpiItems(t) {
     id: `${id}::${x.id}`, ticketId: id, client: t.client || '', project: t.subject || '', title: String(x.title || '').slice(0, 160), kind: x.kind || 'tarea',
     start: String(x.start || '').slice(0, 10), end: String(x.end || '').slice(0, 10), who: x.who || '', area: x.area || '', done: !!x.done, doneAt: x.doneAt || 0, status: x.status || ''
   }));
-  rows.push({ id: `${id}::_`, ticketId: id, client: t.client || '', project: t.subject || '', title: t.subject || '', kind: '_ticket', type: kindOf(t), zd: t.zdStatus || '', who: agentName(t) || '', created: t.createdAt || '', closed: t.closedAt || (t.zdClosed && new Date(t.updatedAt || 0).getTime()) || Date.now(), rep: packRep(t), rec: 1 });
+  rows.push({ id: `${id}::_`, ticketId: id, client: t.client || '', project: t.subject || '', title: t.subject || '', kind: '_ticket', type: kindOf(t), zd: t.zdStatus || '', who: agentName(t) || '', created: t.createdAt || '', closed: t.closedAt || (!zdOpen(t) && new Date(t.updatedAt || 0).getTime()) || Date.now(), ...(zdStDone(zdStateOf(id)) && zdStateOf(id).solved_at ? { solved: zdStateOf(id).solved_at } : {}), ...(cancelOf(t) ? { cancel: true } : {}), rep: packRep(t), rec: 1 });
   S.kpiItems = (S.kpiItems || []).filter(x => x.ticketId !== id).concat(rows);
 }
 const keptItems = () => (S.kpiItems || []).filter(x => !S.tickets[x.ticketId] || slackDone(S.tickets[x.ticketId]));
