@@ -1,5 +1,5 @@
 'use strict';
-const VERSION = 'v6.7.5';
+const VERSION = 'v6.8.0';
 const DEFAULT_WORKER_URL = String((window.PM_HUB_CONFIG && window.PM_HUB_CONFIG.workerUrl) || '').trim().replace(/\/+$/, '');
 
 /* ---------- utilidades ---------- */
@@ -7,6 +7,7 @@ const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = () => Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-3);
+const HITOS = [['alcance', 'Documento de alcance'], ['qaInterna', 'Pruebas QA internas'], ['qaCliente', 'Pruebas QA cliente'], ['qaGeneral', 'Pruebas QA general'], ['produccion', 'Pase a producción']];
 const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 const pad = n => String(n).padStart(2, '0');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -2104,6 +2105,78 @@ function globalGanttView(scope = 'all', targetUser = '') {
       ${all.length?`<div class="table-scroll"><table class="tb global-gantt-table"><thead><tr><th>Hecho</th><th>Origen</th><th>Tipo</th><th>Actividad</th><th>Cliente</th><th>Proyecto / ticket</th><th>Área</th><th>Responsable</th><th>Cuenta PM Hub</th><th>Inicio</th><th>Fecha de cierre</th><th>Estado</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`:'<div class="empty">No hay actividades registradas.</div>'}</div>
   </div>`;
 }
+/* ---------- KPIs por hito ----------
+   El hito se reconoce por su nombre, venga de un campo de fecha de Zendesk, del plan del ticket o del Gantt general. */
+const isHitoMetric = m => String(m || '').startsWith('hito:');
+function hitoKpis(make) {
+  const f = 'Hitos terminados en o antes de su fecha comprometida / hitos con fecha en el periodo que ya terminaron o vencieron × 100';
+  return HITOS.map(([k, n]) => make('hito-' + k, n + ' en plazo', 'gantt', 'hito:' + k, '%', 90, 'min', 'Mensual', 'Project Manager', '6.2 · 9.1', k === 'qaGeneral' ? f + '. Reúne todas las pruebas QA: internas, de cliente y las que no indican cuál son' : f, 'Hitos'));
+}
+function hitoKey(title) {
+  const x = norm(title || '');
+  if (/\balcance\b/.test(x) && /document|fecha|aprob|firma|entrega|definicion|acta|^alcance\b/.test(x)) return 'alcance';
+  if (/\b(pase|paso|salida|despliegue|puesta|publicacion|subida)\b.*\bproduccion\b|^produccion\b|\bgo ?live\b/.test(x)) return 'produccion';
+  if (/unitari/.test(x) || !/\bqa\b|\buat\b|\bpruebas?\b/.test(x)) return '';
+  if (/client|\buat\b|usuario|aceptacion/.test(x)) return 'qaCliente';
+  if (/intern/.test(x)) return 'qaInterna';
+  return /\bqa\b|general|integral|funcional/.test(x) ? 'qaGeneral' : '';
+}
+/* Hitos de todos los tickets con su resultado. No entran los pasos sueltos de Seguimiento ni los tickets cancelados. */
+function hitoItems() {
+  const gone = new Set((S.kpiItems || []).filter(x => x.kind === '_ticket' && x.cancel).map(x => String(x.ticketId))), today = isoDay(new Date()), groups = new Map();
+  const own = new Map((S.statusManual || []).map(t => [String(t.id), t]));
+  for (const x of kpiGanttItems()) {
+    const key = x.src === 'paso' ? '' : hitoKey(x.title); if (!key) continue;
+    const kept = x.sourceLabel === 'Ticket cerrado', tid = String(x.recordId || x.ticketId || ''), t = S.tickets[tid] || own.get(tid); if (kept ? gone.has(tid) : t && cancelOf(t)) continue;
+    const zd = x.src === 'zendesk' || String(x.id).includes('zd:'), done = !!(x.done || x.status === 'Completado'), end = String(x.end || '').slice(0, 10), g = `${x.global ? 'global:' + x.id : x.recordId}|${key}`;
+    // Zendesk solo guarda la fecha prevista: si nadie confirmó el término no se da por cumplido ni por incumplido.
+    const state = done ? (!x.doneAt || !end ? 'Por confirmar' : isoDay(new Date(x.doneAt)) <= end ? 'En plazo' : 'Fuera de plazo') : !end ? 'Sin fecha' : end >= today && !kept ? 'Pendiente' : zd || kept || (t && !zdOpen(t)) ? 'Por confirmar' : 'Vencido';
+    if (!groups.has(g)) groups.set(g, []); groups.get(g).push({ ...x, key, end, state, isDone: done, zd, kept });
+  }
+  // El mismo hito puede estar en Zendesk y en el plan: vale el del plan si el de Zendesk no se confirmó.
+  return [...groups.values()].flatMap(a => a.length > 1 && a.some(x => !x.zd || x.isDone) ? a.filter(x => !x.zd || x.isDone) : a);
+}
+const hitoScope = (metric, period, client) => { const k = metric.slice(5); return hitoItems().filter(x => (k === 'qaGeneral' ? x.key.startsWith('qa') : x.key === k) && (!client || client === '*' || cmp(x.client) === cmp(client)) && (!period || x.end.slice(0, 7) === period)); };
+function hitoValue(kpi, period, client) {
+  const a = hitoScope(kpi.metric, period, client), n = s => a.filter(x => x.state === s).length, ok = n('En plazo'), late = n('Fuera de plazo'), over = n('Vencido'), all = ok + late + over;
+  const extra = [[late, 'fuera de plazo'], [over, 'vencido(s)'], [n('Pendiente'), 'pendiente(s)'], [n('Por confirmar'), 'por confirmar']].filter(x => x[0]).map(x => x.join(' '));
+  return { value: all ? Math.round(ok * 1000 / all) / 10 : null, detail: a.length ? [`${ok} de ${all} en plazo`, ...extra].join(' · ') : 'Sin hitos con fecha en el periodo', unit: kpi.unit };
+}
+const hitoNote = x => `Comprometido: ${x.end ? x.end.split('-').reverse().join('/') : 'sin fecha'}${x.isDone && x.doneAt ? ` · Terminado: ${isoDay(new Date(x.doneAt)).split('-').reverse().join('/')}` : ''}`;
+const HITO_PILL = { 'En plazo': 'p-green', 'Fuera de plazo': 'p-red', Vencido: 'p-red', 'Por confirmar': 'p-cliente' };
+/* Agrega los KPIs por hito a los equipos que ya tenían su catálogo guardado. Si alguien los archivó, no vuelven. */
+function ensureHitoKpis() {
+  if (!isAdmin()) return;
+  const add = defaultKpiCatalog().filter(k => isHitoMetric(k.metric) && !S.kpiCatalog.some(x => x.id === k.id)); if (!add.length) return;
+  S.kpiCatalog = S.kpiCatalog.concat(add); setTimeout(() => save(500), 0);
+}
+/* Un renglón por ticket con sus hitos; entran los que tienen alguno con fecha en el mes. */
+function hitoTable(period, client) {
+  const rows = new Map(), month = new Set();
+  for (const x of hitoItems()) {
+    if (client && client !== '*' && cmp(x.client) !== cmp(client)) continue;
+    const id = x.global ? 'global:' + (x.ticketId || x.project + '|' + x.client) : String(x.recordId); if (!rows.has(id)) rows.set(id, []); rows.get(id).push(x); if (x.end.slice(0, 7) === period) month.add(id);
+  }
+  const cell = x => { const body = `<span class="pill ${HITO_PILL[x.state] || 'p-grey'}">${x.state}</span>`; return `<div>${!x.kept && isAdmin() ? editBtn(x.global ? 'global' : x.recordId, x.id, body, 'Confirmar o cambiar la fecha') : x.kept && isAdmin() ? `<button class="cell-edit" data-act="hitoDone" data-id="${esc(x.id)}" title="Confirmar la fecha real">${body}${ic('edit', 11)}</button>` : body}<div class="muted xs">${esc(hitoNote(x))}</div></div>`; };
+  const list = [...rows].filter(([id]) => month.has(id)).map(([, a]) => a).sort((a, b) => String(a[0].client).localeCompare(String(b[0].client), 'es') || String(a[0].project).localeCompare(String(b[0].project), 'es'));
+  const wait = list.flat().filter(x => x.state === 'Por confirmar').length;
+  return `<h2 style="font-size:16px;margin:24px 0 8px">Hitos por ticket</h2>${wait && isAdmin() ? `<div class="notice-manual-ai">${wait} hito(s) ya pasaron su fecha y nadie confirmó si terminaron. No suman al porcentaje hasta que los abras y pongas la fecha real de término.</div>` : ''}
+    ${list.length ? `<div class="table-scroll"><table class="tb"><thead><tr><th>Ticket</th><th>Cliente</th>${HITOS.map(([, n]) => `<th>${n}</th>`).join('')}</tr></thead><tbody>${list.map(a => { const f = a[0], t = S.tickets[String(f.recordId || f.ticketId || '')]; return `<tr><td>${t ? `<a href="#" data-act="openTicket" data-id="${esc(t.id)}"><b>${esc(tRef(t))}</b></a>` : f.kept ? `<b>#${esc(f.recordId)}</b>` : ''}<div>${esc(f.project || '')}</div></td><td>${esc(f.client || '—')}</td>${HITOS.map(([k]) => `<td>${a.filter(x => x.key === k).map(cell).join('') || '<span class="muted">—</span>'}</td>`).join('')}</tr>`; }).join('')}</tbody></table></div>`
+    : '<div class="empty">No hay hitos con fecha en este mes. Se toman solos si el plan del ticket o los campos de fecha de Zendesk los nombran, por ejemplo «Documento de alcance», «Pruebas QA internas», «Pruebas QA cliente» o «Pase a producción».</div>'}`;
+}
+/* Los tickets cerrados ya no se editan, pero sí se puede confirmar cuándo terminó cada hito. */
+function hitoDoneModal(id) {
+  const x = (S.kpiItems || []).find(r => r.id === id); if (!x || !isAdmin()) return;
+  openModal(`<div class="row sp"><div><h2>Confirmar hito</h2><p class="muted sm">#${esc(x.ticketId)} · ${esc(x.title)} · comprometido ${esc(x.end ? x.end.split('-').reverse().join('/') : 'sin fecha')}</p></div><button class="btn" data-act="closeModal">Cerrar</button></div>
+    <label class="lb">Fecha real de término<input type="date" id="hd_date" max="${esc(isoDay(new Date()))}" value="${esc(x.done && x.doneAt ? isoDay(new Date(x.doneAt)) : '')}"></label><p class="muted sm">Si la dejas vacía, el hito queda por confirmar.</p>
+    <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn pri" data-act="hitoDoneSave" data-id="${esc(id)}">Guardar</button></div>`);
+}
+function hitoDoneSave(id) {
+  const x = (S.kpiItems || []).find(r => r.id === id), d = String(($('#hd_date') || {}).value || ''); if (!x || !isAdmin()) return;
+  if (d > isoDay(new Date())) return toast('La fecha real de término no puede ser futura.', 'err');
+  Object.assign(x, { done: !!d, doneAt: d ? new Date(d + 'T12:00:00').getTime() : 0, status: d ? 'Completado' : '' });
+  auditAdmin('Confirmó hito', `#${x.ticketId} · ${x.title} · ${d || 'sin fecha'}`); save(400); closeModal(); render(); toast('Cambio guardado.');
+}
 function defaultKpiCatalog() {
   const make=(id,name,source,metric,unit,target,direction,frequency,owner,iso,formula,group='Planificación')=>({id,name,source,metric,unit,target,direction,frequency,owner,iso,formula,group,active:true,createdAt:0,createdBy:'Sistema'});
   return [
@@ -2113,6 +2186,7 @@ function defaultKpiCatalog() {
     make('gantt-unassigned','Actividades sin responsable','gantt','unassigned','actividades',0,'max','Semanal','Project Manager','6.2 · 9.1','Cantidad de actividades activas sin responsable asignado'),
     make('gantt-coverage','Cobertura de planificación','gantt','coverage','%',95,'min','Mensual','Project Manager','6.2 · 9.1','Actividades con inicio y cierre definidos / actividades totales × 100'),
     make('gantt-milestones','Cumplimiento de hitos','gantt','milestones','%',90,'min','Mensual','Project Manager','6.2 · 9.1','Hitos completados / hitos registrados × 100'),
+    ...hitoKpis(make),
     make('iso-risk-actions','Tratamiento de riesgos en plazo','manual','manual','%',90,'min','Mensual','Responsable de riesgos','6.1.3 · 8.3 · 9.1','Acciones de tratamiento cerradas dentro del plazo / acciones de tratamiento vencidas en el periodo × 100','SGSI'),
     make('iso-vuln-sla','Vulnerabilidades críticas atendidas dentro del SLA','manual','manual','%',95,'min','Mensual','Seguridad de la información','A.8.8 · 9.1','Vulnerabilidades críticas y altas corregidas dentro del SLA / vulnerabilidades críticas y altas cuyo plazo venció en el periodo × 100','SGSI'),
     make('iso-access-review','Revisión de derechos de acceso completada','manual','manual','%',100,'min','Trimestral','Dueños de activos / TI','A.5.18 · 9.1','Revisiones de acceso ejecutadas / revisiones programadas × 100','SGSI'),
@@ -2134,6 +2208,7 @@ function kpiMetricValue(kpi, period, client, ignoreSnapshot = false) {
     const snap = (S.kpiSnapshots || []).find(x => x.kpiId === kpi.id && String(x.period) === String(period) && String(x.client || '') === String(client === '*' ? '' : client || ''));
     if (snap) return { value: snap.value == null ? null : Number(snap.value), detail: snap.detail || 'Cierre mensual guardado', unit: kpi.unit, snapshot: snap };
   }
+  if (isHitoMetric(kpi.metric)) return hitoValue(kpi, period, client);
   const items=kpiGanttItems().filter(x=>(!client||client==='*'||cmp(x.client)===cmp(client))&&(!period||!x.end||String(x.end).slice(0,7)===period||String(x.start||'').slice(0,7)===period));
   const total=items.length, done=items.filter(x=>x.done||x.status==='Completado'), open=items.filter(x=>!x.done&&x.status!=='Completado');
   const pct=(a,b)=>b?Math.round(a*1000/b)/10:null;
@@ -2174,7 +2249,7 @@ function kpiMeasureModal(id) {
 function kpiEditModal(id='') {
   if(!isAdmin())return;
   const old=(S.kpiCatalog||[]).find(x=>x.id===id)||{name:'',source:'manual',metric:'manual',unit:'%',target:90,direction:'min',frequency:'Mensual',owner:'Responsable del indicador',iso:'6.2 · 9.1',formula:'',group:'SGSI'};
-  const ganttMetrics=[['completion','Avance de actividades','%'],['onTime','Cumplimiento en fecha','%'],['overdue','Actividades vencidas','actividades'],['unassigned','Actividades sin responsable','actividades'],['coverage','Cobertura de planificación','%'],['milestones','Cumplimiento de hitos','%'],['cycleTime','Tiempo medio hasta el cierre','días']];
+  const ganttMetrics=[['completion','Avance de actividades','%'],['onTime','Cumplimiento en fecha','%'],['overdue','Actividades vencidas','actividades'],['unassigned','Actividades sin responsable','actividades'],['coverage','Cobertura de planificación','%'],['milestones','Cumplimiento de hitos','%'],['cycleTime','Tiempo medio hasta el cierre','días'],...HITOS.map(([k,n])=>['hito:'+k,'Hito en plazo: '+n,'%'])];
   openModal(`<div class="row sp"><h2>${id?'Editar':'Agregar'} KPI</h2><button class="btn" data-act="closeModal">Cerrar</button></div>
     <label class="lb">Nombre<input id="kpe_name" maxlength="100" value="${esc(old.name)}"></label>
     <div class="create-user-grid"><label class="lb">Fuente<select id="kpe_source"><option value="manual" ${old.source==='manual'?'selected':''}>Medición manual / SGSI</option><option value="gantt" ${old.source==='gantt'?'selected':''}>Datos del Gantt</option></select></label>
@@ -2196,6 +2271,7 @@ function kpiDetailRows(kpi, period, client, ignoreSnapshot = false) {
     const m = kpiMetricValue(kpi, period, client, true).measurement;
     return m ? [{ title:'Medición manual del indicador', client:client==='*'?'Global':client, who:m.evaluatedBy||m.by||'', status:kpiState(kpi,m.value), result:kpiFmt(m.value,kpi.unit), note:[m.note,m.analysis].filter(Boolean).join(' · '), ticketId:'', source:'Registro manual' }] : [];
   }
+  if (isHitoMetric(kpi.metric)) return hitoScope(kpi.metric, period, client).map(x => ({ title: x.title, client: x.client || '', who: x.who || 'Sin responsable', status: x.state, result: x.state === 'En plazo' ? 'Cumple' : ['Vencido', 'Fuera de plazo'].includes(x.state) ? 'Incumple' : 'Pendiente', note: hitoNote(x), ticketId: x.ticketId || '', recordId: x.recordId || '', itemId: String(x.id || ''), global: !!x.global, end: x.end, live: !x.kept, source: x.sourceLabel || 'PM Hub' }));
   const selected = kpiGanttItems().filter(x =>
     (!client || client==='*' || cmp(x.client)===cmp(client)) &&
     (!period || String(x.start||'').slice(0,7)===period || String(x.end||'').slice(0,7)===period)
@@ -2231,7 +2307,7 @@ function kpiDetailModal(id, period, client) {
   const k=(S.kpiCatalog||[]).find(x=>x.id===id); if(!k)return;
   const result=kpiMetricValue(k,period,client), rows=kpiDetailRows(k,period,client);
   const snap=(S.kpiSnapshots||[]).find(x=>x.kpiId===k.id&&String(x.period)===String(period)&&String(x.client||'')===String(client==='*'?'':client||''));
-  const body=rows.length?`<div class="table-scroll"><table class="tb"><thead><tr><th>Ticket / actividad</th><th>Cliente</th><th>Responsable</th><th>Resultado</th><th>Detalle</th></tr></thead><tbody>${rows.map(x=>`<tr><td>${x.ticketId&&S.tickets[x.ticketId]?`<a href="#" data-act="openTicket" data-id="${esc(x.ticketId)}"><b>#${esc(x.ticketId)}</b> · ${esc(x.title)}</a>`:`<b>${esc(x.title)}</b>`}<div class="muted xs">${esc(x.source||'')}</div></td><td>${esc(x.client||'—')}</td><td>${esc(x.who||'—')}</td><td><span class="pill ${/cumpl|en plazo|asignado|planificado|no vencido/i.test(x.status||'')?'p-green':/incum|vencido|sin responsable|sin fechas/i.test(x.status||'')?'p-red':'p-grey'}">${esc(x.status||x.result||'—')}</span></td><td class="sm">${esc(x.note||x.result||'—')}${!snap&&x.live&&x.itemId&&isAdmin()?`<div>${editBtn(x.global?'global':x.recordId,x.itemId,'Modificar fecha o responsable')}</div>`:''}</td></tr>`).join('')}</tbody></table></div>`:`<div class="empty">Este indicador no tiene tickets o actividades asociados en el periodo. ${k.source==='manual'?'Su evidencia se registra en la medición manual.':''}</div>`;
+  const body=rows.length?`<div class="table-scroll"><table class="tb"><thead><tr><th>Ticket / actividad</th><th>Cliente</th><th>Responsable</th><th>Resultado</th><th>Detalle</th></tr></thead><tbody>${rows.map(x=>`<tr><td>${x.ticketId&&S.tickets[x.ticketId]?`<a href="#" data-act="openTicket" data-id="${esc(x.ticketId)}"><b>#${esc(x.ticketId)}</b> · ${esc(x.title)}</a>`:`<b>${esc(x.title)}</b>`}<div class="muted xs">${esc(x.source||'')}</div></td><td>${esc(x.client||'—')}</td><td>${esc(x.who||'—')}</td><td><span class="pill ${/cumpl|en plazo|asignado|planificado|no vencido/i.test(x.status||'')?'p-green':/incum|vencido|fuera de|sin responsable|sin fechas/i.test(x.status||'')?'p-red':'p-grey'}">${esc(x.status||x.result||'—')}</span></td><td class="sm">${esc(x.note||x.result||'—')}${!snap&&x.live&&x.itemId&&isAdmin()?`<div>${editBtn(x.global?'global':x.recordId,x.itemId,'Modificar fecha o responsable')}</div>`:''}</td></tr>`).join('')}</tbody></table></div>`:`<div class="empty">Este indicador no tiene tickets o actividades asociados en el periodo. ${k.source==='manual'?'Su evidencia se registra en la medición manual.':''}</div>`;
   openModal(`<div class="row sp"><div><h2>Detalle del KPI</h2><p class="muted sm">${esc(k.name)} · ${esc(kpiPeriodLabel(period))} · ${esc(client==='*'?'Global':client||'Todos los clientes')}</p></div><button class="btn" data-act="closeModal">Cerrar</button></div>
     <div class="kpi-detail-summary"><b>${esc(kpiFmt(result.value,k.unit))}</b><span>${esc(kpiState(k,result.value))} · ${esc(result.detail||'')}</span></div>
     ${snap?`<div class="notice-manual-ai">Cierre mensual guardado por ${esc(prettyUser(snap.savedBy))} el ${esc(fmtTS(snap.savedAt))}. Por eso no se modifica desde aquí. Si corriges fechas en el Gantt, pulsa «Actualizar cierre» para volver a calcularlo.</div>`:''}
@@ -2257,11 +2333,11 @@ function kpiCard(k, period, client) {
   const progress=result.value===null?0:(k.direction==='max'?(Number(k.target)>0?Math.max(0,100-Number(result.value)/Number(k.target)*100):Number(result.value)===0?100:0):Number(k.target)>0?Math.min(100,Number(result.value)/Number(k.target)*100):0);
   return `<article class="kpi-card ${cls}"><div class="row sp"><span class="kpi-group">${esc(k.group||'Indicador')}</span><span class="pill ${cls==='good'?'p-green':cls==='bad'?'p-red':'p-grey'}">${esc(state)}</span></div><h3>${esc(k.name)}</h3><div class="kpi-value">${kpiFmt(result.value,k.unit)}</div><div class="kpi-target">Meta: ${k.target===null||k.target===undefined?'—':kpiFmt(k.target,k.unit)} · ${esc(k.frequency||'')}</div><div class="kpi-progress"><span style="width:${Math.max(0,Math.min(100,progress))}%"></span></div><p>${esc(result.detail)}</p><small>${esc(k.iso||'Sin referencia ISO')} · Responsable: ${esc(k.owner||'Por asignar')}</small><div class="row wrap kpi-card-actions"><button class="btn sm" data-act="kpiDetail" data-id="${esc(k.id)}" data-period="${esc(period)}" data-client="${esc(client)}">Ver detalle</button>${isAdmin()?`<button class="btn sm" data-act="kpiEdit" data-id="${esc(k.id)}">${ic('edit',12)} Modificar</button>`:''}${k.source==='manual'&&canEditModule('kpis')&&(isAdmin()||clientOptions().some(clientOk))?`<button class="btn sm" data-act="kpiMeasure" data-id="${esc(k.id)}">Registrar medición</button>`:''}</div></article>`;
 }
-function kpiDashboardView() {
+function kpiDashboardView(hitos = false) {
   const period=UI.kpiPeriod||isoDay(new Date()).slice(0,7), clients=clientOptions().filter(clientOk);
   const client=isAdmin()?(UI.kpiClient||'*'):(clients.includes(UI.kpiClient)?UI.kpiClient:(clients[0]||'*'));
   UI.kpiClient=client;
-  const list=(S.kpiCatalog||[]).filter(k=>k.active!==false&&k.source!=='facts');
+  const list=(S.kpiCatalog||[]).filter(k=>k.active!==false&&k.source!=='facts'&&isHitoMetric(k.metric)===hitos);
   const compliant=list.filter(k=>kpiState(k,kpiMetricValue(k,period,client).value)==='Cumple').length;
   const measured=list.filter(k=>kpiMetricValue(k,period,client).value!==null).length;
   const saved=(S.kpiSnapshots||[]).some(x=>String(x.period)===String(period)&&String(x.client||'')===String(client==='*'?'':client));
@@ -2272,7 +2348,7 @@ function kpiDashboardView() {
       : `<option value="*" selected>Todos los tickets autorizados</option>`;
   return `<div class="kpi-toolbar"><label class="row sm">Periodo <input type="month" data-ch="kpiPeriod" value="${esc(period)}"></label><label class="row sm">Alcance <select data-ch="kpiClient">${clientOptionsHtml}</select></label><span class="muted sm">${esc(kpiPeriodLabel(period))}</span><span class="grow"></span>${saved?'<span class="pill p-green">Mes consolidado</span>':''}${isAdmin()?`<button class="btn pri" data-act="kpiSnapshotSave">${ic('archive',14)} ${saved?'Actualizar cierre':'Guardar cierre mensual'}</button>`:''}</div>
     <div class="kpi-summary"><div class="card"><b>${list.length}</b><span>Indicadores activos</span></div><div class="card"><b>${measured}/${list.length}</b><span>Con medición disponible</span></div><div class="card"><b>${compliant}</b><span>Dentro de meta</span></div><div class="card"><b>${saved?'Sí':'No'}</b><span>Histórico consolidado</span></div></div>
-    <div class="kpi-grid">${list.map(k=>kpiCard(k,period,client)).join('')||'<div class="empty">No hay indicadores activos. Añade uno desde el catálogo.</div>'}</div>`;
+    <div class="kpi-grid">${list.map(k=>kpiCard(k,period,client)).join('')||'<div class="empty">No hay indicadores activos. Añade uno desde el catálogo.</div>'}</div>${hitos?hitoTable(period,client):''}`;
 }
 function kpiCatalogView() {
   const all=S.kpiCatalog||[], list=all.filter(k=>!k.archived), old=all.filter(k=>k.archived);
@@ -2287,9 +2363,10 @@ function kpiGanttView() {
 }
 function kpiView() {
   const tab=UI.kpiTab||'tickets';
+  ensureHitoKpis();
   return `<div class="page wide-page kpi-page"><div class="section-head"><div><h1>KPIs e indicadores</h1><p class="lead">Pide el indicador que necesitas y consúltalo por mes, cliente, tipo, área o responsable.</p></div><span class="pill p-inference">ISO/IEC 27001:2022 · referencia</span></div>
-    <div class="kpi-tabs"><button class="${tab==='tickets'?'on':''}" data-act="kpiTab" data-tab="tickets">KPIs de tickets</button><button class="${tab==='history'?'on':''}" data-act="kpiTab" data-tab="history">Cierres mensuales</button><button class="${tab==='dashboard'?'on':''}" data-act="kpiTab" data-tab="dashboard">Gantt y SGSI</button><button class="${tab==='catalog'?'on':''}" data-act="kpiTab" data-tab="catalog">Catálogo de indicadores</button><button class="${tab==='gantt'?'on':''}" data-act="kpiTab" data-tab="gantt">Mediciones del Gantt</button></div>
-    ${tab==='tickets'?kfTicketsView():tab==='history'?kfHistoryView():tab==='catalog'?kpiCatalogView():tab==='gantt'?kpiGanttView():kpiDashboardView()}
+    <div class="kpi-tabs"><button class="${tab==='tickets'?'on':''}" data-act="kpiTab" data-tab="tickets">KPIs de tickets</button><button class="${tab==='hitos'?'on':''}" data-act="kpiTab" data-tab="hitos">KPIs por hito</button><button class="${tab==='history'?'on':''}" data-act="kpiTab" data-tab="history">Cierres mensuales</button><button class="${tab==='dashboard'?'on':''}" data-act="kpiTab" data-tab="dashboard">Gantt y SGSI</button><button class="${tab==='catalog'?'on':''}" data-act="kpiTab" data-tab="catalog">Catálogo de indicadores</button><button class="${tab==='gantt'?'on':''}" data-act="kpiTab" data-tab="gantt">Mediciones del Gantt</button></div>
+    ${tab==='tickets'?kfTicketsView():tab==='history'?kfHistoryView():tab==='catalog'?kpiCatalogView():tab==='gantt'?kpiGanttView():kpiDashboardView(tab==='hitos')}
     <div class="kpi-footnote">Los KPI propuestos son una base configurable, no una lista obligatoria de ISO/IEC 27001. Deben ajustarse al alcance del SGSI, los riesgos, los objetivos aprobados, la aplicabilidad de los controles y la disponibilidad de datos verificables.</div>
   </div>`;
 }
@@ -6012,10 +6089,12 @@ Object.assign(ACT, {
     list.forEach((x,n)=>{x.order=n+1;x.updatedBy=meName();x.updatedAt=Date.now();});
     S.globalPlan=list;save(900);render();
   },
-  kpiTab: d => { UI.kpiTab=['tickets','history','dashboard','catalog','gantt'].includes(d.tab)?d.tab:'tickets';if(d.tab==='history')UI.kf.hist=null;render(); },
+  kpiTab: d => { UI.kpiTab=['tickets','hitos','history','dashboard','catalog','gantt'].includes(d.tab)?d.tab:'tickets';if(d.tab==='history')UI.kf.hist=null;render(); },
   kpiGanttConfig: () => { UI.kpiTab='gantt'; go('kpis'); },
   kpiAdd: () => kpiEditModal(),
   kpiEdit: d => (S.kpiCatalog||[]).some(k=>k.id===d.id&&k.source==='facts') ? ACT.kfEdit(d) : kpiEditModal(d.id),
+  hitoDone: d => hitoDoneModal(d.id),
+  hitoDoneSave: d => hitoDoneSave(d.id),
   kpiDelete: d => {
     if(!isAdmin())return;
     const k=(S.kpiCatalog||[]).find(x=>x.id===d.id);if(!k)return;
@@ -6046,8 +6125,8 @@ Object.assign(ACT, {
     if(!isAdmin())return;
     const name=String($('#kpe_name')?.value||'').trim(),source=String($('#kpe_source')?.value||'manual'),metric=String($('#kpe_metric')?.value||'manual'),unit=String($('#kpe_unit')?.value||'').trim(),targetRaw=String($('#kpe_target')?.value||'').trim(),direction=String($('#kpe_direction')?.value||'min'),frequency=String($('#kpe_frequency')?.value||'Mensual').trim(),owner=String($('#kpe_owner')?.value||'').trim(),iso=String($('#kpe_iso')?.value||'').trim(),formula=String($('#kpe_formula')?.value||'').trim();
     if(!name||!unit||!owner||!formula)return toast('Completa nombre, unidad, responsable y fórmula.','err');
-    if(source==='gantt'&&!['completion','onTime','overdue','unassigned','coverage','milestones','cycleTime'].includes(metric))return toast('Selecciona una métrica Gantt válida.','err');
-    const id=String(d.id||uid()),old=(S.kpiCatalog||[]).find(x=>x.id===id),k={id,name,source,metric:source==='gantt'?metric:'manual',unit,target:targetRaw===''?null:Number(targetRaw),direction,frequency,owner,iso,formula,group:source==='gantt'?'Planificación':'SGSI',active:old?old.active!==false:true,createdAt:old?.createdAt||Date.now(),createdBy:old?.createdBy||meName(),updatedAt:Date.now(),updatedBy:meName()};
+    if(source==='gantt'&&!['completion','onTime','overdue','unassigned','coverage','milestones','cycleTime',...HITOS.map(x=>'hito:'+x[0])].includes(metric))return toast('Selecciona una métrica Gantt válida.','err');
+    const id=String(d.id||uid()),old=(S.kpiCatalog||[]).find(x=>x.id===id),k={id,name,source,metric:source==='gantt'?metric:'manual',unit,target:targetRaw===''?null:Number(targetRaw),direction,frequency,owner,iso,formula,group:source==='gantt'?(isHitoMetric(metric)?'Hitos':'Planificación'):'SGSI',active:old?old.active!==false:true,createdAt:old?.createdAt||Date.now(),createdBy:old?.createdBy||meName(),updatedAt:Date.now(),updatedBy:meName()};
     if(targetRaw!==''&&!Number.isFinite(k.target))return toast('La meta debe ser numérica.','err');
     S.kpiCatalog=S.kpiCatalog||[];const idx=S.kpiCatalog.findIndex(x=>x.id===id);if(idx>=0)S.kpiCatalog[idx]=k;else S.kpiCatalog.push(k);
     auditAdmin(old?'Editó KPI':'Creó KPI',name);save(900);closeModal();UI.kpiTab='catalog';render();toast('KPI guardado.');
@@ -6249,7 +6328,7 @@ function kfOf(t) {
 /* Antes de quitar un ticket se guardan sus actividades ya medidas: los KPIs del Gantt no cambian al limpiar. */
 function keepKpiItems(t) {
   const id = String(t.id), rows = ticketItems(t, true).map(x => ({
-    id: `${id}::${x.id}`, ticketId: id, client: t.client || '', project: t.subject || '', title: String(x.title || '').slice(0, 160), kind: x.kind || 'tarea',
+    id: `${id}::${x.id}`, ticketId: id, client: t.client || '', project: t.subject || '', title: String(x.title || '').slice(0, 160), kind: x.kind || 'tarea', src: x.src || '',
     start: String(x.start || '').slice(0, 10), end: String(x.end || '').slice(0, 10), who: x.who || '', area: x.area || '', done: !!x.done, doneAt: x.doneAt || 0, status: x.status || ''
   }));
   rows.push({ id: `${id}::_`, ticketId: id, client: t.client || '', project: t.subject || '', title: t.subject || '', kind: '_ticket', type: kindOf(t), zd: t.zdStatus || '', who: agentName(t) || '', created: t.createdAt || '', closed: t.closedAt || (!zdOpen(t) && new Date(t.updatedAt || 0).getTime()) || Date.now(), ...(zdStDone(zdStateOf(id)) && zdStateOf(id).solved_at ? { solved: zdStateOf(id).solved_at } : {}), ...(cancelOf(t) ? { cancel: true } : {}), rep: packRep(t), rec: 1 });
@@ -7016,7 +7095,7 @@ function itemSet(tid, iid, ch) {
   if (has('title') && !ch.title) return 'La actividad debe tener un nombre.';
   if (start && end && end < start) { if (has('end') && has('start')) return 'La fecha de cierre no puede ser anterior al inicio.'; if (has('end')) { if (src !== 'paso' || i.start !== i.end) return 'La fecha de cierre no puede ser anterior al inicio.'; } else ch.end = start; }
   const sign = { updatedBy: meName(), updatedAt: Date.now() }, done = has('status') ? ch.status === 'Completado' : has('done') ? !!ch.done : null;
-  const mark = o => { if (done !== null) Object.assign(o, { done, doneAt: done ? o.doneAt || Date.now() : 0, doneBy: done ? meName() : '' }); };
+  const mark = o => { if (done !== null) Object.assign(o, { done, doneAt: done ? (ch.doneOn ? new Date(ch.doneOn + 'T12:00:00').getTime() : o.doneAt || Date.now()) : 0, doneBy: done ? meName() : '' }); };
   if (src === 'global') { const p = f.p; if (has('who') && !ch.who) return 'Escribe un responsable.'; for (const k of ['title', 'kind', 'area', 'who', 'assignedUser', 'start', 'end', 'status']) if (has(k)) p[k] = ch[k]; mark(p); Object.assign(p, sign); auditAdmin('Editó actividad del Gantt general', p.title); return ''; }
   const all = t.ganttOverrides = t.ganttOverrides || {}, ov = { ...(all[iid] || {}) }, own = src === 'paso' || src === 'plan' ? (src === 'paso' ? t.steps : t.plan).find(x => String(x.id) === String(iid)) : null;
   if (own) {
@@ -7055,6 +7134,7 @@ function itemModal(tid, iid) {
     <div class="create-user-grid"><label class="lb">Encargado<input type="text" id="it_who" list="dl_who" value="${esc(x.who === 'Por asignar' ? '' : x.who)}" placeholder="Nombre, tenga o no cuenta"></label><label class="lb">Área<select id="it_area">${areaOpts(x.area || '')}</select></label></div>
     <div class="create-user-grid"><label class="lb">Inicio<input type="date" id="it_start" value="${esc(own && !own.start ? '' : x.start)}"></label><label class="lb">Vence<input type="date" id="it_end" value="${esc(x.end)}"></label></div>
     <div class="create-user-grid">${x.src === 'paso' ? `<label class="lb">Hora (opcional)<input type="time" id="it_time" value="${esc(own ? dueSplit(own.due).time : '')}"></label>` : ''}${isNew ? `<label class="lb">Le toca a<select id="it_owner"><option value="inference">Inference</option><option value="cliente">Cliente</option></select></label>` : `<label class="lb">Tipo<select id="it_kind">${[['tarea', 'Tarea'], ['hito', 'Hito'], ['entregable', 'Entregable']].map(([v, l]) => `<option value="${v}" ${x.kind === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label><label class="lb">Estado<select id="it_status"><option value="">Según sus fechas</option>${['Por iniciar', 'En curso', 'Esperando cliente', 'En espera', 'Bloqueado', 'En revisión', 'Completado'].map(v => `<option ${st === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label>`}</div>
+    ${isNew ? '' : `<label class="lb">Fecha real de término<input type="date" id="it_done" max="${esc(isoDay(new Date()))}" value="${esc(x.doneAt && (x.done || x.status === 'Completado') ? isoDay(new Date(x.doneAt)) : '')}"><small class="muted">Al ponerla, la actividad queda como completada. Con ella se mide si terminó en plazo.</small></label>`}
     ${moved ? back(iid, raw.end) : x.main && t.deliveryManual && zdDate ? back('close', zdDate.date) : raw ? '<p class="muted sm">Esta fecha viene de Zendesk. Si la cambias aquí, el cambio vale solo en PM Hub; para corregir el origen, edítala en Zendesk.</p>' : ''}${save}${whoDatalist()}`);
 }
 function itemSave(d) {
@@ -7070,6 +7150,8 @@ function itemSave(d) {
     for (const k of Object.keys(was)) { const n = v('it_' + k); if (n !== String(was[k] || '')) ch[k] = n; }
     if (own && v('it_time') !== dueSplit(own.due).time) { ch.time = v('it_time'); ch.end = v('it_end'); }
     if (ch.start !== undefined && ch.end === undefined && ch.start && i.end && i.end < ch.start) return toast('La fecha de cierre no puede ser anterior al inicio.', 'err');
+    const doneOn = v('it_done'), hadDone = i.doneAt && was.status === 'Completado' ? isoDay(new Date(i.doneAt)) : '';
+    if (doneOn && doneOn !== hadDone) { if (doneOn > isoDay(new Date())) return toast('La fecha real de término no puede ser futura.', 'err'); ch.doneOn = doneOn; ch.status = 'Completado'; }
     if (Object.keys(ch).length) { const err = itemSet(d.id, d.iid, ch); if (err) return toast(err, 'err'); }
   }
   save(400); closeModal(); render(); toast('Cambio guardado.');
