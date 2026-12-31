@@ -1397,3 +1397,22 @@ button.in-count{cursor:pointer}button.in-count:hover{border-color:var(--accent)}
 .cr-mode{margin:0 0 12px;gap:8px;align-items:flex-start}
 .t-plt{background:#a21caf}.t-dm{background:#0369a1}
 .sm-box p{margin:6px 0}
+
+/* ===== 6.7 · Horas por cliente ===== */
+.hr-page h2{font-size:15px;margin:22px 0 8px}
+.hr-tabs{margin-bottom:12px}
+.hr-filters{margin-bottom:10px}
+.hr-filters select{width:auto;min-width:160px;max-width:260px}
+.hr-month{display:inline-flex;align-items:center;gap:2px}.hr-month input{width:auto}
+.hr-note{margin:0 0 12px}
+.hr-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px}
+.hr-tile{border:1px solid var(--line);border-radius:10px;background:#fff;padding:12px 14px;display:grid;gap:2px;align-content:start}
+.hr-tile span,.hr-tile small{color:var(--muted);font-size:12px}
+.hr-tile b{font-size:22px;font-variant-numeric:tabular-nums}
+.hr-tile.bad b,.hr-neg{color:var(--red)}
+.hr-page table.tb .num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.hr-share{white-space:nowrap}
+.hr-bar{display:inline-block;width:120px;height:9px;border-radius:9px;background:#edf0f2;overflow:hidden;margin-right:8px;vertical-align:middle}
+.hr-bar i{display:block;height:100%}
+.sl-acts{align-items:center}
+@media print{.hr-tile,.hr-bar,.hr-bar i,.hr-page .pill,.hr-page .tag{-webkit-print-color-adjust:exact;print-color-adjust:exact}.hr-page .table-scroll{overflow:visible}}
