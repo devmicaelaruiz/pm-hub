@@ -4,7 +4,7 @@
    Web estática (GitHub Pages) + proxy Cloudflare Worker (Zendesk, Slack, IA)
    ===================================================================== */
 
-const VERSION = 'v6.9.0';
+const VERSION = 'v6.9.1';
 const DEFAULT_WORKER_URL = String((window.PM_HUB_CONFIG && window.PM_HUB_CONFIG.workerUrl) || '').trim().replace(/\/+$/, '');
 
 /* ---------- utilidades ---------- */
@@ -1475,28 +1475,17 @@ function hoursByMonth(t) {
   (Array.isArray(r.timeEntries) ? r.timeEntries : []).forEach(x => add(timeEntryMonth(x), x.hours));
   return m;
 }
-/* Mes de cierre que recibe las horas de los meses anteriores. Solo ocurre si el ticket se cerró
-   sin horas propias en ese mes; si las tiene, cada mes cuenta únicamente las suyas. */
-function closeShift(t, by = hoursByMonth(t)) {
-  if (!by.size || t.zdStatus === 'deleted' || !recClosed(t)) return '';
-  const end = closedDayKnown(t).slice(0, 7);
-  return end && !by.has(end) && [...by.keys()].some(k => k < end) ? end : '';
+/* Cerrado en el mes m con horas solo de meses anteriores: conviene confirmar su fecha real de cierre. */
+function closedLater(t, m) {
+  const by = hoursByMonth(t); return !!by.size && t.zdStatus !== 'deleted' && recClosed(t) && closedDayKnown(t).slice(0, 7) === m && !by.has(m) && [...by.keys()].some(k => k < m);
 }
-/* Mes en el que cuentan las horas registradas en el periodo p. */
-const countedMonth = (p, shift) => shift && p < shift ? shift : p;
-function ticketHoursUsed(t, month) {
-  const by = hoursByMonth(t), shift = closeShift(t, by); let n = 0;
-  by.forEach((h, k) => { if (countedMonth(k, shift) === String(month)) n += h; });
-  return Math.round(n * 100) / 100;
-}
+/* Cada hora cuenta en el mes en que se registró, sin importar cuándo se cierre el ticket. */
+function ticketHoursUsed(t, month) { return hoursByMonth(t).get(String(month)) || 0; }
 const monthName = m => new Date(m + '-01T00:00:00').toLocaleDateString('es-PE', { month: 'long', year: 'numeric' });
-/* Dice de qué mes son las horas cuando el requerimiento no tiene ninguna en el mes consultado. */
+/* Dice en qué meses hay horas cuando el requerimiento no tiene ninguna en el mes consultado. */
 function shiftNote(t, month) {
-  const by = hoursByMonth(t), shift = closeShift(t, by), join = a => a.length > 1 ? a.slice(0, -1).join(', ') + ' y ' + a[a.length - 1] : a[0], ks = [...by.keys()].sort();
-  if (!ks.length) return '';
-  if (month === shift) return `Son horas de ${join(ks.filter(k => k < shift).map(monthName))}. Sin horas en ${monthName(month)}`;
-  if (!by.has(month)) return `Tiene ${join(ks.map(k => `${fmtH(by.get(k))} en ${monthName(k)}`))}. Sin horas en ${monthName(month)}`;
-  return shift && month < shift ? `${fmtH(by.get(month))} de este mes cuentan en ${monthName(shift)}, mes de cierre` : '';
+  const by = hoursByMonth(t), join = a => a.length > 1 ? a.slice(0, -1).join(', ') + ' y ' + a[a.length - 1] : a[0], ks = [...by.keys()].sort();
+  return !ks.length || by.has(month) ? '' : `Tiene ${join(ks.map(k => `${fmtH(by.get(k))} en ${monthName(k)}`))}. Sin horas en ${monthName(month)}`;
 }
 function hourRecords() {
   const records = new Map();
@@ -1642,12 +1631,12 @@ async function zdMonthLoad(m, force = false, prev = true) {
     keepSolved();
     st.rec += await recoverHours(m);
     // Un cierre de fin de mes pudo detectarse días después: se confirma con el mes anterior.
-    if (prev && closedRecords().some(t => !UI.zdm.t[t.id] && !(keptRow(t.id) || {}).solved && closeShift(t) === m)) await zdMonthLoad(ymAdd(m, -1), force, false);
+    if (prev && closedRecords().some(t => !UI.zdm.t[t.id] && !(keptRow(t.id) || {}).solved && closedLater(t, m))) await zdMonthLoad(ymAdd(m, -1), force, false);
     checkHourPackAlerts();
   } catch (e) { st.err = e.status === 404 ? 'publica también el worker.js v6.7.2' : e.message; }
   st.at = Date.now(); st.busy = false; softRender();
 }
-/* Guarda la fecha de cierre real de Zendesk en la ficha, para que las horas caigan en el mismo mes en todos los equipos. */
+/* Guarda la fecha de cierre real de Zendesk en la ficha, para que todos los equipos vean el mismo mes de cierre. */
 function keepSolved() {
   if (!isAdmin()) return;
   let n = 0;
@@ -3501,12 +3490,12 @@ function timeEntryModal(id) {
   const month = UI.st.month || isoDay(new Date()).slice(0, 7);
   const today = isoDay(new Date());
   const defaultDate = today.slice(0, 7) === month ? today : `${month}-01`;
-  const shift = closeShift(t), note = shiftNote(t, month);
-  const entries = timeEntriesOf(t).filter(x => timeEntryMonth(x) === month || countedMonth(timeEntryMonth(x), shift) === month).slice().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  const note = shiftNote(t, month);
+  const entries = timeEntriesOf(t).filter(x => timeEntryMonth(x) === month).slice().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   const total = ticketHoursUsed(t, month);
   openModal(`<div class="hour-entry-modal">
     <div class="row sp"><div><h2>Registrar horas · ${esc(t.client || 'Sin cliente')}</h2><p class="muted sm">${esc(t.subject || ('Ticket #' + t.id))} · Periodo ${esc(month)}</p></div><button class="ibtn" data-act="closeModal" aria-label="Cerrar">${ic('x',18)}</button></div>
-    <div class="hour-entry-total"><span>Consumo acumulado de este requerimiento</span><b>${fmtH(total)}</b></div>${note ? `<p class="muted sm">${esc(note)}.${shift ? ` Si registras horas en ${esc(monthName(shift))}, cada mes contará solo las suyas.` : ''}</p>` : ''}
+    <div class="hour-entry-total"><span>Consumo acumulado de este requerimiento</span><b>${fmtH(total)}</b></div>${note ? `<p class="muted sm">${esc(note)}.</p>` : ''}
     <div class="create-user-grid">
       <label class="lb">Fecha de inicio<input type="date" id="te_date" value="${esc(defaultDate)}" required></label>
       <label class="lb">Fecha fin<input type="date" id="te_date_end" value="${esc(defaultDate)}" min="${esc(defaultDate)}" required></label>
